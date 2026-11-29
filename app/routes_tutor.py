@@ -1,0 +1,310 @@
+"""Math Solver, Conversational AI Tutor Threads, and Community Matching API routes."""
+import json
+from typing import Any, Dict, List, Tuple
+
+from app.db import db_session, get_settings, utc_now
+from app.math_engine import normalize_problem_key, solve_math_problem
+from app.tutor_ai import generate_followup_reply
+
+
+def _err(status: int, message: str) -> Tuple[int, Dict[str, Any]]:
+    return status, {"ok": False, "error": message}
+
+
+def fetch_matching_community_solutions(
+    conn, normalized_key: str, topic: str, current_user_id: int, limit: int = 12
+) -> List[Dict[str, Any]]:
+    """Find community-contributed solution images matching the same or closely related math problem."""
+    # 1. Exact canonical key match first, then substring/related matches in same topic
+    rows = conn.execute(
+        """
+        SELECT cs.*, u.username AS author_username, u.display_name AS author_display_name, u.role AS author_role,
+               EXISTS(SELECT 1 FROM community_upvotes cu WHERE cu.solution_id = cs.id AND cu.user_id = ?) AS user_upvoted,
+               CASE
+                   WHEN cs.normalized_key = ? THEN 100
+                   WHEN cs.normalized_key LIKE ? OR ? LIKE '%' || cs.normalized_key || '%' THEN 60
+                   WHEN lower(cs.topic) = lower(?) THEN 25
+                   ELSE 10
+               END AS match_score
+        FROM community_solutions cs
+        JOIN users u ON u.id = cs.user_id
+        WHERE (cs.moderation_status = 'approved' OR cs.user_id = ?)
+          AND (
+              cs.normalized_key = ?
+              OR cs.normalized_key LIKE ?
+              OR (? != '' AND length(cs.normalized_key) >= 4 AND ? LIKE '%' || cs.normalized_key || '%')
+              OR lower(cs.topic) = lower(?)
+          )
+        ORDER BY match_score DESC, cs.upvotes DESC, cs.created_at DESC
+        LIMIT ?
+        """,
+        (
+            current_user_id,
+            normalized_key,
+            f"%{normalized_key}%" if len(normalized_key) >= 4 else "__none__",
+            normalized_key,
+            topic,
+            current_user_id,
+            normalized_key,
+            f"%{normalized_key}%" if len(normalized_key) >= 4 else "__none__",
+            normalized_key,
+            normalized_key,
+            topic,
+            limit,
+        ),
+    ).fetchall()
+
+    results = []
+    for r in rows:
+        results.append({
+            "id": r["id"],
+            "problem_text": r["problem_text"],
+            "normalized_key": r["normalized_key"],
+            "topic": r["topic"],
+            "tags": [t.strip() for t in (r["tags"] or "").split(",") if t.strip()],
+            "caption": r["caption"] or "",
+            "image_url": f"/uploads/{r['image_filename']}",
+            "moderation_status": r["moderation_status"],
+            "upvotes": r["upvotes"],
+            "user_upvoted": bool(r["user_upvoted"]),
+            "match_type": "exact" if r["match_score"] >= 100 else ("close" if r["match_score"] >= 60 else "topic"),
+            "author": {
+                "id": r["user_id"],
+                "username": r["author_username"],
+                "display_name": r["author_display_name"] or r["author_username"],
+                "role": r["author_role"],
+            },
+            "created_at": r["created_at"],
+        })
+    return results
+
+
+def _serialize_message(r) -> Dict[str, Any]:
+    return {
+        "id": r["id"],
+        "thread_id": r["thread_id"],
+        "sender": r["sender"],
+        "content": r["content"],
+        "latex": r["latex"] or "",
+        "steps": json.loads(r["steps_json"] or "[]"),
+        "graph": json.loads(r["graph_json"] or "null"),
+        "created_at": r["created_at"],
+    }
+
+
+def handle_solve(user: Dict[str, Any], body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    problem = (body.get("problem") or "").strip()
+    if not problem:
+        return _err(400, "Please enter a math problem or equation to solve.")
+    if len(problem) > 1500:
+        return _err(400, "Problem input is too long (max 1,500 characters).")
+
+    try:
+        sol = solve_math_problem(problem)
+    except Exception as exc:
+        return _err(400, f"Could not solve expression: {exc}")
+
+    now = utc_now()
+    title = problem if len(problem) <= 72 else problem[:69] + "..."
+    norm_key = sol.get("normalized_key") or normalize_problem_key(problem)
+    metadata = {
+        "final_answer_latex": sol.get("final_answer_latex", ""),
+        "steps": sol.get("steps", []),
+        "alt_method": sol.get("alt_method", ""),
+        "has_graph": sol.get("graph") is not None,
+        "graph_dimension": sol["graph"]["dimension"] if sol.get("graph") else None,
+    }
+
+    with db_session() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO math_threads
+                (user_id, title, original_problem, normalized_key, topic, difficulty, solution_summary, metadata_json, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                user["id"],
+                title,
+                problem,
+                norm_key,
+                sol.get("topic", "General Mathematics"),
+                sol.get("difficulty", "Intermediate"),
+                sol.get("summary", ""),
+                json.dumps(metadata),
+                now,
+                now,
+            ),
+        )
+        thread_id = cur.lastrowid
+
+        conn.execute(
+            """
+            INSERT INTO thread_messages (thread_id, sender, content, latex, steps_json, graph_json, created_at)
+            VALUES (?, 'user', ?, '', '[]', 'null', ?)
+            """,
+            (thread_id, problem, now),
+        )
+        conn.execute(
+            """
+            INSERT INTO thread_messages (thread_id, sender, content, latex, steps_json, graph_json, created_at)
+            VALUES (?, 'assistant', ?, ?, ?, ?, ?)
+            """,
+            (
+                thread_id,
+                sol.get("summary", ""),
+                sol.get("final_answer_latex", ""),
+                json.dumps(sol.get("steps", [])),
+                json.dumps(sol.get("graph")),
+                now,
+            ),
+        )
+
+        thread_row = conn.execute("SELECT * FROM math_threads WHERE id = ?", (thread_id,)).fetchone()
+        msg_rows = conn.execute(
+            "SELECT * FROM thread_messages WHERE thread_id = ? ORDER BY id ASC", (thread_id,)
+        ).fetchall()
+        community = fetch_matching_community_solutions(conn, norm_key, thread_row["topic"], user["id"])
+
+    return 201, {
+        "ok": True,
+        "thread": {
+            "id": thread_row["id"],
+            "title": thread_row["title"],
+            "original_problem": thread_row["original_problem"],
+            "normalized_key": thread_row["normalized_key"],
+            "topic": thread_row["topic"],
+            "difficulty": thread_row["difficulty"],
+            "solution_summary": thread_row["solution_summary"],
+            "created_at": thread_row["created_at"],
+            "updated_at": thread_row["updated_at"],
+        },
+        "messages": [_serialize_message(m) for m in msg_rows],
+        "community_solutions": community,
+    }
+
+
+def handle_list_threads(user: Dict[str, Any], query_params: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    q = (query_params.get("q") or "").strip().lower()
+    with db_session() as conn:
+        if q:
+            rows = conn.execute(
+                """
+                SELECT id, title, original_problem, normalized_key, topic, difficulty, created_at, updated_at
+                FROM math_threads
+                WHERE user_id = ? AND (lower(title) LIKE ? OR lower(topic) LIKE ? OR lower(original_problem) LIKE ?)
+                ORDER BY updated_at DESC LIMIT 50
+                """,
+                (user["id"], f"%{q}%", f"%{q}%", f"%{q}%"),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT id, title, original_problem, normalized_key, topic, difficulty, created_at, updated_at
+                FROM math_threads
+                WHERE user_id = ?
+                ORDER BY updated_at DESC LIMIT 50
+                """,
+                (user["id"],),
+            ).fetchall()
+    return 200, {"ok": True, "threads": [dict(r) for r in rows]}
+
+
+def handle_get_thread(user: Dict[str, Any], thread_id: int) -> Tuple[int, Dict[str, Any]]:
+    with db_session() as conn:
+        t = conn.execute("SELECT * FROM math_threads WHERE id = ?", (thread_id,)).fetchone()
+        if not t:
+            return _err(404, "Thread not found.")
+        if t["user_id"] != user["id"] and user["role"] not in ("admin", "sub_admin"):
+            return _err(403, "You do not have access to this thread.")
+
+        msgs = conn.execute(
+            "SELECT * FROM thread_messages WHERE thread_id = ? ORDER BY id ASC", (thread_id,)
+        ).fetchall()
+        community = fetch_matching_community_solutions(conn, t["normalized_key"], t["topic"], user["id"])
+
+    return 200, {
+        "ok": True,
+        "thread": {
+            "id": t["id"],
+            "title": t["title"],
+            "original_problem": t["original_problem"],
+            "normalized_key": t["normalized_key"],
+            "topic": t["topic"],
+            "difficulty": t["difficulty"],
+            "solution_summary": t["solution_summary"],
+            "created_at": t["created_at"],
+            "updated_at": t["updated_at"],
+        },
+        "messages": [_serialize_message(m) for m in msgs],
+        "community_solutions": community,
+    }
+
+
+def handle_followup_message(user: Dict[str, Any], thread_id: int, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    content = (body.get("message") or "").strip()
+    if not content:
+        return _err(400, "Please type a follow-up question.")
+    if len(content) > 2000:
+        return _err(400, "Follow-up message is too long (max 2,000 characters).")
+
+    now = utc_now()
+    with db_session() as conn:
+        t = conn.execute("SELECT * FROM math_threads WHERE id = ?", (thread_id,)).fetchone()
+        if not t:
+            return _err(404, "Thread not found.")
+        if t["user_id"] != user["id"]:
+            return _err(403, "You can only post follow-ups in your own threads.")
+
+        history_rows = conn.execute(
+            "SELECT sender, content FROM thread_messages WHERE thread_id = ? ORDER BY id ASC", (thread_id,)
+        ).fetchall()
+        history = [dict(r) for r in history_rows]
+        settings = get_settings(conn)
+
+        cur_u = conn.execute(
+            """
+            INSERT INTO thread_messages (thread_id, sender, content, latex, steps_json, graph_json, created_at)
+            VALUES (?, 'user', ?, '', '[]', 'null', ?)
+            """,
+            (thread_id, content, now),
+        )
+        user_msg_id = cur_u.lastrowid
+
+        reply = generate_followup_reply(dict(t), history, content, settings)
+
+        cur_a = conn.execute(
+            """
+            INSERT INTO thread_messages (thread_id, sender, content, latex, steps_json, graph_json, created_at)
+            VALUES (?, 'assistant', ?, ?, ?, ?, ?)
+            """,
+            (
+                thread_id,
+                reply.get("content", ""),
+                reply.get("latex", ""),
+                json.dumps(reply.get("steps", [])),
+                json.dumps(reply.get("graph")),
+                now,
+            ),
+        )
+        asst_msg_id = cur_a.lastrowid
+        conn.execute("UPDATE math_threads SET updated_at = ? WHERE id = ?", (now, thread_id))
+
+        u_row = conn.execute("SELECT * FROM thread_messages WHERE id = ?", (user_msg_id,)).fetchone()
+        a_row = conn.execute("SELECT * FROM thread_messages WHERE id = ?", (asst_msg_id,)).fetchone()
+
+    return 201, {
+        "ok": True,
+        "user_message": _serialize_message(u_row),
+        "assistant_message": _serialize_message(a_row),
+    }
+
+
+def handle_delete_thread(user: Dict[str, Any], thread_id: int) -> Tuple[int, Dict[str, Any]]:
+    with db_session() as conn:
+        t = conn.execute("SELECT id, user_id FROM math_threads WHERE id = ?", (thread_id,)).fetchone()
+        if not t:
+            return _err(404, "Thread not found.")
+        if t["user_id"] != user["id"] and user["role"] not in ("admin", "sub_admin"):
+            return _err(403, "Forbidden.")
+        conn.execute("DELETE FROM math_threads WHERE id = ?", (thread_id,))
+    return 200, {"ok": True, "deleted_id": thread_id}

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="440" viewBox="0 0 720 440">
+  <rect width="720" height="440" rx="12" fill="#fffdf7"/>
+  <line x1="0" y1="60" x2="720" y2="60" stroke="#dbeafe" stroke-width="1"/>
+<line x1="0" y1="102" x2="720" y2="102" stroke="#dbeafe" stroke-width="1"/>
+<line x1="0" y1="144" x2="720" y2="144" stroke="#dbeafe" stroke-width="1"/>
+<line x1="0" y1="186" x2="720" y2="186" stroke="#dbeafe" stroke-width="1"/>
+<line x1="0" y1="228" x2="720" y2="228" stroke="#dbeafe" stroke-width="1"/>
+<line x1="0" y1="270" x2="720" y2="270" stroke="#dbeafe" stroke-width="1"/>
+<line x1="0" y1="312" x2="720" y2="312" stroke="#dbeafe" stroke-width="1"/>
+<line x1="0" y1="354" x2="720" y2="354" stroke="#dbeafe" stroke-width="1"/>
+<line x1="0" y1="396" x2="720" y2="396" stroke="#dbeafe" stroke-width="1"/>
+<line x1="0" y1="438" x2="720" y2="438" stroke="#dbeafe" stroke-width="1"/>
+  <line x1="56" y1="0" x2="56" y2="440" stroke="#fca5a5" stroke-width="2"/>
+  <rect x="0" y="0" width="720" height="52" fill="#eff6ff"/>
+  <text x="72" y="34" font-family="system-ui, sans-serif" font-size="18" font-weight="700" fill="#1d4ed8">Handwritten Note: Derivative of x³ - 3x</text>
+  <text x="72" y="95" font-family="'Comic Sans MS', 'Bradley Hand', cursive, sans-serif" font-size="22" font-weight="700" fill="#1e3a8a">Problem: Find d/dx (x³ - 3x)</text><text x="72" y="137" font-family="'Comic Sans MS', 'Bradley Hand', cursive, sans-serif" font-size="22" font-weight="500" fill="#1f2937">1. Use Sum/Difference Rule: d/dx(x³) - d/dx(3x)</text><text x="72" y="179" font-family="'Comic Sans MS', 'Bradley Hand', cursive, sans-serif" font-size="22" font-weight="500" fill="#1f2937">2. Apply Power Rule d/dx(xⁿ) = n·xⁿ⁻¹:</text><text x="72" y="221" font-family="'Comic Sans MS', 'Bradley Hand', cursive, sans-serif" font-size="22" font-weight="500" fill="#1f2937">   d/dx(x³) = 3x²   and   d/dx(3x) = 3</text><text x="72" y="263" font-family="'Comic Sans MS', 'Bradley Hand', cursive, sans-serif" font-size="22" font-weight="500" fill="#1f2937">3. Combine terms:  f'(x) = 3x² - 3 = 3(x - 1)(x + 1)</text><text x="72" y="305" font-family="'Comic Sans MS', 'Bradley Hand', cursive, sans-serif" font-size="22" font-weight="500" fill="#1f2937">4. Critical points where f'(x) = 0:  x = -1 (local max), x = 1 (local min)</text><text x="72" y="347" font-family="'Comic Sans MS', 'Bradley Hand', cursive, sans-serif" font-size="22" font-weight="700" fill="#047857">Final Answer:  f'(x) = 3x² - 3  ✓</text>
+  <rect x="64" y="359" width="590" height="2" fill="#10b981" opacity="0.5"/>
+  <text x="530" y="420" font-family="system-ui, sans-serif" font-size="12" fill="#64748b">EulerAI Community Note</text>
+</svg>

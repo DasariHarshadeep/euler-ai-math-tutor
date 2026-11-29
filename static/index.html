@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EulerAI — AI Math Tutor & Community Knowledge App</title>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
+  <link rel="stylesheet" href="/css/styles.css" />
+  <script>
+    (function () {
+      var t = localStorage.getItem("eulerai_theme") || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.setAttribute("data-theme", t);
+    })();
+  </script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/plotly.js-dist-min@2.35.2/plotly.min.js"></script>
+</head>
+<body>
+  <!-- ===================================================================== -->
+  <!-- AUTHENTICATION & ONBOARDING SCREEN                                    -->
+  <!-- ===================================================================== -->
+  <div id="auth-screen" class="auth-screen">
+    <div class="auth-topbar">
+      <div class="brand-mark">
+        <span class="brand-icon">∑</span>
+        <span class="brand-name">EulerAI</span>
+        <span class="brand-tag">Math Tutor</span>
+      </div>
+      <button id="auth-theme-toggle" class="icon-btn" title="Toggle Dark/Light Mode" aria-label="Toggle theme">
+        <span class="theme-icon">🌙</span>
+      </button>
+    </div>
+
+    <div class="auth-layout">
+      <!-- Left Marketing / Feature Showcase -->
+      <section class="auth-hero">
+        <div class="hero-pill">AI Tutor · 2D/3D/Complex Graphs · Community Notes</div>
+        <h1>Master any math problem with a patient AI tutor and visual graphs.</h1>
+        <p class="hero-sub">
+          Type equations in LaTeX or plain English, explore interactive 2D, 3D, and Complex Argand graphs,
+          ask unlimited follow-ups, and learn from handwritten community solutions.
+        </p>
+        <div class="hero-features">
+          <div class="hero-feat">
+            <span class="feat-badge">∫</span>
+            <div>
+              <strong>Step-by-Step Conversational Tutor</strong>
+              <p>Algebra, calculus, trig, linear algebra, complex analysis &amp; word problems with full context chat.</p>
+            </div>
+          </div>
+          <div class="hero-feat">
+            <span class="feat-badge">3D</span>
+            <div>
+              <strong>Dynamic 2D, 3D &amp; Complex Graphs</strong>
+              <p>Auto-detected Cartesian, polar, conic, rotatable 3D surfaces/vectors, and Argand diagrams.</p>
+            </div>
+          </div>
+          <div class="hero-feat">
+            <span class="feat-badge">+</span>
+            <div>
+              <strong>Community Solution Repository</strong>
+              <p>Snap or upload handwritten notes with the + button so learners searching the same question benefit.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Auth Card -->
+      <section class="auth-card">
+        <!-- Welcome Entry Paths (Path A vs Path B) -->
+        <div id="auth-view-welcome" class="auth-panel active">
+          <h2>Welcome to EulerAI</h2>
+          <p class="muted">Choose how you would like to enter your learning workspace.</p>
+
+          <div class="entry-paths">
+            <button id="btn-path-new" class="path-card path-primary">
+              <div class="path-icon">✨</div>
+              <div class="path-body">
+                <strong>New User Registration</strong>
+                <span>Verify with Email (Gmail, Yahoo, Outlook) or Phone, then choose your unique Username &amp; Password.</span>
+              </div>
+              <span class="path-arrow">→</span>
+            </button>
+
+            <button id="btn-path-returning" class="path-card path-secondary">
+              <div class="path-icon">🔑</div>
+              <div class="path-body">
+                <strong>Login with Previous Account</strong>
+                <span>Returning user or on another device? Sign in directly with your Username &amp; Password.</span>
+              </div>
+              <span class="path-arrow">→</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- PATH A: New User Multi-Step Registration -->
+        <div id="auth-view-register" class="auth-panel">
+          <button class="back-link" data-auth-goto="welcome">← Back to Welcome</button>
+          <h2>Create New Account</h2>
+          <div class="stepper" id="reg-stepper">
+            <div class="step-dot active" data-step="1"><span>1</span> Verify</div>
+            <div class="step-line"></div>
+            <div class="step-dot" data-step="2"><span>2</span> OTP</div>
+            <div class="step-line"></div>
+            <div class="step-dot" data-step="3"><span>3</span> Setup</div>
+          </div>
+
+          <!-- Reg Step 1: Email or Phone -->
+          <form id="form-reg-step1" class="auth-form">
+            <div class="channel-toggle">
+              <button type="button" class="channel-btn active" data-channel="email">📧 Email (Gmail, Yahoo, Outlook)</button>
+              <button type="button" class="channel-btn" data-channel="phone">📱 Phone Number</button>
+            </div>
+            <label class="field-label" id="reg-contact-label" for="reg-contact-input">Email Address</label>
+            <input id="reg-contact-input" type="email" class="input" placeholder="you@gmail.com" required autocomplete="email" />
+            <p class="field-hint" id="reg-contact-hint">Supports Gmail, Yahoo, Outlook, iCloud, Proton, or any valid email.</p>
+            <div id="reg-step1-error" class="form-error hidden"></div>
+            <button type="submit" class="btn btn-primary btn-full">Send Verification Code</button>
+          </form>
+
+          <!-- Reg Step 2: OTP Verification -->
+          <form id="form-reg-step2" class="auth-form hidden">
+            <div id="reg-otp-banner" class="otp-preview-box hidden"></div>
+            <label class="field-label" for="reg-otp-input">Enter 6-Digit Verification Code</label>
+            <input id="reg-otp-input" type="text" inputmode="numeric" maxlength="6" class="input otp-input" placeholder="000000" required />
+            <div id="reg-step2-error" class="form-error hidden"></div>
+            <button type="submit" class="btn btn-primary btn-full">Verify &amp; Continue</button>
+            <button type="button" id="btn-reg-resend" class="btn btn-ghost btn-full">Change Email/Phone or Resend</button>
+          </form>
+
+          <!-- Reg Step 3: Unique Username & Strong Password -->
+          <form id="form-reg-step3" class="auth-form hidden">
+            <div class="verified-pill" id="reg-verified-pill">✓ Contact Verified</div>
+            <label class="field-label" for="reg-username-input">Choose Unique Username</label>
+            <input id="reg-username-input" type="text" class="input" placeholder="e.g., euler_fan42" required autocomplete="username" />
+            <div id="reg-username-status" class="field-status"></div>
+
+            <label class="field-label" for="reg-displayname-input">Display Name (Optional)</label>
+            <input id="reg-displayname-input" type="text" class="input" placeholder="e.g., Sam Patel" />
+
+            <label class="field-label" for="reg-password-input">Create Strong Password</label>
+            <input id="reg-password-input" type="password" class="input" placeholder="Min 8 chars, A-Z, a-z, 0-9, !@#$" required autocomplete="new-password" />
+            <div class="strength-bar-wrap">
+              <div id="reg-strength-bar" class="strength-bar"></div>
+            </div>
+            <div id="reg-strength-label" class="field-hint">Must include uppercase, lowercase, number, and symbol.</div>
+
+            <div id="reg-step3-error" class="form-error hidden"></div>
+            <button type="submit" class="btn btn-primary btn-full">Complete Account Setup</button>
+          </form>
+        </div>
+
+        <!-- PATH B: Returning User / Another Device Login -->
+        <div id="auth-view-login" class="auth-panel">
+          <button class="back-link" data-auth-goto="welcome">← Back to Welcome</button>
+          <h2>Login with Previous Account</h2>
+          <p class="muted">Enter your Username and Password — no email/phone re-verification needed.</p>
+
+          <form id="form-login" class="auth-form">
+            <label class="field-label" for="login-username">Username</label>
+            <input id="login-username" type="text" class="input" placeholder="Enter your username" required autocomplete="username" />
+
+            <div class="label-row">
+              <label class="field-label" for="login-password">Password</label>
+              <button type="button" class="link-btn" data-auth-goto="forgot">Forgot Password?</button>
+            </div>
+            <input id="login-password" type="password" class="input" placeholder="Enter your password" required autocomplete="current-password" />
+
+            <div id="login-error" class="form-error hidden"></div>
+            <button type="submit" class="btn btn-primary btn-full">Sign In</button>
+          </form>
+
+          <div class="auth-footer-switch">
+            New to EulerAI? <button type="button" class="link-btn" data-auth-goto="register">Create an account</button>
+          </div>
+        </div>
+
+        <!-- FORGOT PASSWORD RECOVERY FLOW -->
+        <div id="auth-view-forgot" class="auth-panel">
+          <button class="back-link" data-auth-goto="login">← Back to Login</button>
+          <h2>Recover Your Account</h2>
+          <p class="muted">We'll look up the original email (Gmail, Yahoo, Outlook) or phone number linked to your account and send a reset code/link there.</p>
+
+          <form id="form-forgot-step1" class="auth-form">
+            <label class="field-label" for="forgot-username">Account Username</label>
+            <input id="forgot-username" type="text" class="input" placeholder="Enter your username" required />
+            <div id="forgot-step1-error" class="form-error hidden"></div>
+            <button type="submit" class="btn btn-primary btn-full">Find Recovery Channel &amp; Send OTP</button>
+          </form>
+
+          <form id="form-forgot-step2" class="auth-form hidden">
+            <div id="forgot-channel-banner" class="otp-preview-box"></div>
+            <label class="field-label" for="forgot-otp">Recovery 6-Digit Code</label>
+            <input id="forgot-otp" type="text" inputmode="numeric" maxlength="6" class="input otp-input" placeholder="000000" required />
+
+            <label class="field-label" for="forgot-new-password">New Strong Password</label>
+            <input id="forgot-new-password" type="password" class="input" placeholder="Min 8 chars, A-Z, a-z, 0-9, !@#$" required autocomplete="new-password" />
+
+            <div id="forgot-step2-error" class="form-error hidden"></div>
+            <button type="submit" class="btn btn-primary btn-full">Reset Password</button>
+          </form>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- MAIN APPLICATION WORKSPACE                                            -->
+  <!-- ===================================================================== -->
+  <div id="app-shell" class="app-shell hidden">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="btn-mobile-sidebar" class="icon-btn mobile-only" aria-label="Toggle history sidebar">☰</button>
+        <div class="brand-mark compact">
+          <span class="brand-icon">∑</span>
+          <span class="brand-name" id="app-brand-name">EulerAI</span>
+        </div>
+        <nav class="main-nav">
+          <button class="nav-tab active" data-view="tutor">🧮 AI Tutor</button>
+          <button class="nav-tab" data-view="community">📸 Community</button>
+          <button class="nav-tab hidden" id="nav-tab-admin" data-view="admin">🛡️ Admin Console</button>
+        </nav>
+      </div>
+      <div class="topbar-right">
+        <button id="app-theme-toggle" class="icon-btn" title="Toggle Dark/Light Mode" aria-label="Toggle theme">
+          <span class="theme-icon">🌙</span>
+        </button>
+        <div class="user-pill">
+          <span class="user-avatar" id="user-avatar">U</span>
+          <div class="user-meta">
+            <span id="user-name-label" class="user-name">User</span>
+            <span id="user-role-badge" class="role-badge role-user">User</span>
+          </div>
+        </div>
+        <button id="btn-logout" class="btn btn-ghost btn-sm">Sign Out</button>
+      </div>
+    </header>
+
+    <div id="announcement-banner" class="announcement-banner hidden"></div>
+
+    <!-- Workspace Body -->
+    <div class="workspace-body">
+      <!-- Sidebar: Problem History & Quick Examples -->
+      <aside id="sidebar" class="sidebar">
+        <div class="sidebar-top">
+          <button id="btn-new-thread" class="btn btn-primary btn-full">+ New Math Problem</button>
+          <input id="thread-search-input" type="search" class="input input-sm" placeholder="Search saved threads..." />
+        </div>
+
+        <div class="sidebar-section">
+          <div class="sidebar-label">Recent Tutor Threads</div>
+          <div id="thread-list" class="thread-list">
+            <div class="empty-mini">Solve a problem to start your history.</div>
+          </div>
+        </div>
+
+        <div class="sidebar-section">
+          <div class="sidebar-label">Try Interactive Examples</div>
+          <div class="example-list">
+            <button class="example-pill" data-example="x^2 - 5x + 6 = 0">2D Quadratic · x² - 5x + 6 = 0</button>
+            <button class="example-pill" data-example="d/dx (x^3 - 3x)">Calculus · d/dx (x³ - 3x)</button>
+            <button class="example-pill" data-example="integrate x^2 from 0 to 3">Definite Integral · ∫₀³ x² dx</button>
+            <button class="example-pill" data-example="z = sin(x)*cos(y)">3D Surface · z = sin(x)·cos(y)</button>
+            <button class="example-pill" data-example="x^2 + 2x + 5 = 0">Complex Roots · x² + 2x + 5 = 0</button>
+            <button class="example-pill" data-example="(3 + 4i) / (1 - 2i)">Argand · (3+4i)/(1-2i)</button>
+            <button class="example-pill" data-example="r = 2*cos(3*theta)">Polar Rose · r = 2cos(3θ)</button>
+            <button class="example-pill" data-example="<1, 2, 3> cross <4, 5, 6>">3D Vectors · Cross Product</button>
+            <button class="example-pill" data-example="x^2/16 + y^2/9 = 1">Conic · Ellipse x²/16 + y²/9 = 1</button>
+            <button class="example-pill" data-example="If $5000 is invested at 6% compounded monthly for 10 years, what is the final amount?">Word Problem · Compound Interest</button>
+          </div>
+        </div>
+      </aside>
+      <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+
+      <!-- Main Content Views -->
+      <main class="main-stage">
+        <!-- ================= VIEW 1: AI MATH TUTOR ================= -->
+        <section id="view-tutor" class="stage-view active">
+          <!-- Smart Search & Input Bar -->
+          <div class="solver-bar-card">
+            <form id="form-solve" class="solver-input-row">
+              <button type="button" id="btn-add-pic-search" class="plus-btn" title="Share a handwritten or printed solution picture (+)" aria-label="Add community solution picture">
+                +
+              </button>
+              <input
+                id="math-search-input"
+                type="text"
+                class="solver-input"
+                placeholder="Type or paste any math problem: x^2 - 5x + 6 = 0, d/dx(sin(x)*x^2), z = x^2 - y^2, (3+4i)(1-2i)..."
+                autocomplete="off"
+              />
+              <button type="button" id="btn-toggle-keyboard" class="icon-btn kb-toggle" title="Toggle Interactive Math Keyboard">
+                ∑√π
+              </button>
+              <button type="submit" class="btn btn-primary solver-submit">Solve</button>
+            </form>
+
+            <!-- Live LaTeX / KaTeX Preview -->
+            <div id="live-math-preview" class="live-preview hidden">
+              <span class="preview-tag">Preview</span>
+              <div id="live-math-preview-render" class="preview-math"></div>
+            </div>
+
+            <!-- Interactive Math Keyboard Helper -->
+            <div id="math-keyboard" class="math-keyboard hidden"></div>
+          </div>
+
+          <!-- Empty State (before first solve) -->
+          <div id="tutor-welcome-state" class="tutor-welcome">
+            <div class="welcome-orb">∑</div>
+            <h2>What math problem shall we explore today?</h2>
+            <p class="muted">
+              Get patient step-by-step explanations, automatic <strong>2D, 3D &amp; Complex Argand graphs</strong>,
+              continuous follow-up tutoring, and <strong>Community Contributed Solutions</strong>.
+            </p>
+            <div class="quick-cards">
+              <button class="quick-card" data-example="x^2 - 5x + 6 = 0">
+                <span class="qc-tag">2D + Community Notes</span>
+                <strong>Solve x² - 5x + 6 = 0</strong>
+                <span>Quadratic roots, vertex &amp; handwritten notes</span>
+              </button>
+              <button class="quick-card" data-example="z = sin(x)*cos(y)">
+                <span class="qc-tag">Interactive 3D</span>
+                <strong>Plot z = sin(x)·cos(y)</strong>
+                <span>Rotatable 3D surface &amp; gradient ∇f</span>
+              </button>
+              <button class="quick-card" data-example="x^2 + 2x + 5 = 0">
+                <span class="qc-tag">Complex Plane</span>
+                <strong>Solve x² + 2x + 5 = 0</strong>
+                <span>Complex conjugate roots &amp; Argand diagram</span>
+              </button>
+              <button class="quick-card" data-example="d/dx (x^3 - 3x)">
+                <span class="qc-tag">Calculus</span>
+                <strong>Differentiate x³ - 3x</strong>
+                <span>Power rule, derivative curve &amp; extrema</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Active Problem Thread -->
+          <div id="tutor-thread-container" class="thread-container hidden">
+            <div class="thread-header">
+              <div>
+                <div class="thread-badges">
+                  <span id="thread-topic-badge" class="pill pill-accent">Algebra</span>
+                  <span id="thread-diff-badge" class="pill">Intermediate</span>
+                </div>
+                <h2 id="thread-title" class="thread-title"></h2>
+              </div>
+              <button type="button" id="btn-add-pic-thread" class="btn btn-outline btn-sm">
+                <span class="plus-inline">+</span> Add Solution Picture
+              </button>
+            </div>
+
+            <!-- Messages Stream (Initial Solution + Steps + Graphs + Follow-ups) -->
+            <div id="thread-messages" class="messages-stream"></div>
+
+            <!-- Community Contributed Solutions Panel -->
+            <section id="thread-community-section" class="community-panel">
+              <div class="community-panel-header">
+                <div>
+                  <h3>📸 Community Contributed Solutions</h3>
+                  <p class="muted small">Handwritten notes &amp; worked solutions shared by learners for this problem.</p>
+                </div>
+                <button type="button" id="btn-add-pic-panel" class="btn btn-primary btn-sm">
+                  + Contribute Picture
+                </button>
+              </div>
+              <div id="thread-community-grid" class="community-grid"></div>
+            </section>
+
+            <!-- Continuous Follow-up Chat Composer -->
+            <div class="followup-box">
+              <div class="followup-suggestions">
+                <button type="button" class="suggest-chip" data-followup="Why did we do that in step 2?">Why step 2?</button>
+                <button type="button" class="suggest-chip" data-followup="Can you explain this using a simpler method?">Explain simpler method</button>
+                <button type="button" class="suggest-chip" data-followup="Give me a similar practice problem">Similar practice problem</button>
+              </div>
+              <form id="form-followup" class="followup-form">
+                <input
+                  id="followup-input"
+                  type="text"
+                  class="input"
+                  placeholder="Ask a follow-up question (e.g., 'Why did we divide by 2 in step 3?')"
+                  autocomplete="off"
+                />
+                <button type="submit" class="btn btn-primary">Send</button>
+              </form>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= VIEW 2: COMMUNITY REPOSITORY ================= -->
+        <section id="view-community" class="stage-view">
+          <div class="section-header">
+            <div>
+              <h2>Community Knowledge Repository</h2>
+              <p class="muted">Browse handwritten &amp; printed solutions shared by students and educators.</p>
+            </div>
+            <button type="button" id="btn-community-upload" class="btn btn-primary">+ Share Your Solution</button>
+          </div>
+          <div class="filter-bar">
+            <input id="community-search" type="search" class="input" placeholder="Search by equation, topic, or tag (e.g. quadratic, derivative, complex)..." />
+            <select id="community-topic-filter" class="input select-sm">
+              <option value="all">All Topics</option>
+              <option value="Algebra">Algebra</option>
+              <option value="Calculus">Calculus</option>
+              <option value="Complex Analysis">Complex Analysis</option>
+              <option value="Trigonometry & Polar Coordinates">Trigonometry &amp; Polar</option>
+              <option value="Linear Algebra">Linear Algebra</option>
+              <option value="Analytic Geometry">Geometry &amp; Conics</option>
+              <option value="General Mathematics">General Math</option>
+            </select>
+          </div>
+          <div id="community-repo-grid" class="community-grid large"></div>
+        </section>
+
+        <!-- ================= VIEW 3: ADMIN & SUB-ADMIN CONSOLE ================= -->
+        <section id="view-admin" class="stage-view">
+          <div class="section-header">
+            <div>
+              <h2>Admin &amp; Moderation Console</h2>
+              <p class="muted">Strict Role-Based Access Control (1 Primary Admin + Max 3 Sub-Admins)</p>
+            </div>
+            <div class="rbac-slot-badges" id="admin-rbac-badges"></div>
+          </div>
+
+          <div class="admin-subtabs">
+            <button class="subtab active" data-admin-tab="overview">📊 Overview</button>
+            <button class="subtab" data-admin-tab="users">👥 Users &amp; 1+3 Roles</button>
+            <button class="subtab" data-admin-tab="moderation">🖼️ Image Moderation</button>
+            <button class="subtab" data-admin-tab="settings">⚙️ App Settings</button>
+            <button class="subtab" data-admin-tab="logs">📜 Audit Logs</button>
+          </div>
+
+          <div id="admin-tab-overview" class="admin-panel active"></div>
+          <div id="admin-tab-users" class="admin-panel"></div>
+          <div id="admin-tab-moderation" class="admin-panel"></div>
+          <div id="admin-tab-settings" class="admin-panel"></div>
+          <div id="admin-tab-logs" class="admin-panel"></div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL: "+" ADD SOLUTION PICTURE (CAMERA OR FILE UPLOAD)               -->
+  <!-- ===================================================================== -->
+  <div id="upload-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="upload-modal-title">
+    <div class="modal-backdrop" data-close-modal="upload-modal"></div>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="upload-modal-title">+ Share Your Solution Picture</h3>
+        <button type="button" class="icon-btn" data-close-modal="upload-modal">✕</button>
+      </div>
+      <form id="form-upload-solution" class="modal-body">
+        <label class="field-label" for="upload-problem-input">Math Problem / Question</label>
+        <input id="upload-problem-input" type="text" class="input" placeholder="e.g., x^2 - 5x + 6 = 0" required />
+
+        <div class="two-col">
+          <div>
+            <label class="field-label" for="upload-topic-input">Topic</label>
+            <select id="upload-topic-input" class="input">
+              <option value="Algebra">Algebra</option>
+              <option value="Calculus">Calculus</option>
+              <option value="Complex Analysis">Complex Analysis</option>
+              <option value="Trigonometry & Polar Coordinates">Trigonometry &amp; Polar</option>
+              <option value="Linear Algebra">Linear Algebra</option>
+              <option value="Analytic Geometry">Geometry &amp; Conics</option>
+              <option value="General Mathematics">General Mathematics</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="upload-tags-input">Tags (comma-separated)</label>
+            <input id="upload-tags-input" type="text" class="input" placeholder="quadratic, factoring, roots" />
+          </div>
+        </div>
+
+        <label class="field-label" for="upload-caption-input">Short Explanation / Notes</label>
+        <textarea id="upload-caption-input" class="input textarea" rows="2" placeholder="Describe your method or helpful tip for other students..."></textarea>
+
+        <div class="capture-actions">
+          <label class="capture-btn">
+            📷 Take Photo (Camera)
+            <input id="upload-camera-input" type="file" accept="image/*" capture="environment" class="sr-only" />
+          </label>
+          <label class="capture-btn secondary">
+            📁 Upload Image File
+            <input id="upload-file-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" class="sr-only" />
+          </label>
+        </div>
+
+        <div id="upload-preview-wrap" class="upload-preview hidden">
+          <img id="upload-preview-img" alt="Solution preview" />
+          <button type="button" id="btn-clear-upload-img" class="btn btn-ghost btn-sm">Remove Image</button>
+        </div>
+
+        <div id="upload-error" class="form-error hidden"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="upload-modal">Cancel</button>
+          <button type="submit" class="btn btn-primary">Publish to Community</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL: IMAGE LIGHTBOX                                                 -->
+  <!-- ===================================================================== -->
+  <div id="lightbox-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="lightbox-modal"></div>
+    <div class="modal-card lightbox-card">
+      <div class="modal-header">
+        <div>
+          <h3 id="lightbox-title">Community Solution</h3>
+          <p id="lightbox-subtitle" class="muted small"></p>
+        </div>
+        <button type="button" class="icon-btn" data-close-modal="lightbox-modal">✕</button>
+      </div>
+      <div class="lightbox-body">
+        <img id="lightbox-img" alt="Community contributed solution" />
+        <p id="lightbox-caption" class="lightbox-caption"></p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification Container -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <!-- Modular ES6 Frontend Scripts -->
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>
