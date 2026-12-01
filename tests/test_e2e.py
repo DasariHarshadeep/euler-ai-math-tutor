@@ -425,17 +425,39 @@ class EulerAIE2ETests(unittest.TestCase):
         st, _ = self.req("PATCH", "/api/admin/settings", {"gemini_api_key": "AIzaSyFakeTestKey123456"}, sub_tok)
         self.assertEqual(st, 403)
 
-        # Primary Admin CAN update live GEMINI_API_KEY without restart & key is masked in response
-        st, sres = self.req("PATCH", "/api/admin/settings", {"gemini_api_key": "AIzaSyTestLiveKey987654"}, admin_tok)
+        # Primary Admin CAN update live Gemini, Groq, and OpenRouter free API keys without restart (all masked!)
+        st, sres = self.req("PATCH", "/api/admin/settings", {
+            "gemini_api_key": "AIzaSyTestLiveKey987654",
+            "groq_api_key": "gsk_TestGroqFreeKey1234",
+            "openrouter_api_key": "sk-or-v1-TestRouter5678",
+        }, admin_tok)
         self.assertEqual(st, 200, sres)
         self.assertTrue(sres["settings"]["gemini_api_key_configured"])
+        self.assertTrue(sres["settings"]["groq_api_key_configured"])
+        self.assertTrue(sres["settings"]["openrouter_api_key_configured"])
         self.assertNotIn("gemini_api_key", sres["settings"])
+        self.assertNotIn("groq_api_key", sres["settings"])
+        self.assertNotIn("openrouter_api_key", sres["settings"])
         self.assertIn("7654", sres["settings"]["gemini_api_key_masked"])
+        self.assertIn("1234", sres["settings"]["groq_api_key_masked"])
+        self.assertIn("5678", sres["settings"]["openrouter_api_key_masked"])
 
-        # Clean up key back to builtin mode
-        st, cres = self.req("PATCH", "/api/admin/settings", {"clear_gemini_key": True, "ai_provider": "builtin"}, admin_tok)
+        # Verify top search bar in index.html has NO upload-answer '+' button before a question is asked
+        index_html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn("btn-add-pic-search", index_html)
+        self.assertNotIn("btn-share-solution-strip", index_html)
+
+        # Clean up keys back to builtin mode
+        st, cres = self.req("PATCH", "/api/admin/settings", {
+            "clear_gemini_key": True,
+            "clear_groq_key": True,
+            "clear_openrouter_key": True,
+            "ai_provider": "builtin",
+        }, admin_tok)
         self.assertEqual(st, 200, cres)
         self.assertFalse(cres["settings"]["gemini_api_key_configured"])
+        self.assertFalse(cres["settings"]["groq_api_key_configured"])
+        self.assertFalse(cres["settings"]["openrouter_api_key_configured"])
 
 
 if __name__ == "__main__":

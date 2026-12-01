@@ -1,37 +1,58 @@
-"""Conversational AI Math Tutor engine with Zero-Prior-Knowledge Pedagogy & live Gemini API support.
+"""Conversational AI Math Tutor engine with Zero-Prior-Knowledge Pedagogy & 3 Free AI Providers.
 
-Supports:
-- Live GEMINI_API_KEY configured directly in Admin Console UI (app_settings) OR environment variable
-- Zero-Prior-Knowledge Deep Concept tutoring (no condescending baby talk; names & explains every tool/symbol first)
-- 3 Explanation Modes (Deep Concept Tutor, Exam Full-Marks Format, Hint-by-Hint Mode)
-- Multimodal Gemini Vision OCR for "Scan Question to Solve" (photo upload or handwriting scratchpad canvas)
-- Seamless deterministic symbolic fallback when no API key is configured or offline
+Supported 100% Free AI Providers (editable live in Admin Console OR via env vars):
+1. Google Gemini Free API (`gemini-2.5-flash` via Google AI Studio)
+2. Groq Cloud Free API (`llama-3.3-70b-versatile` / `deepseek-r1-distill-llama-70b`)
+3. OpenRouter Free Models API (`deepseek/deepseek-r1:free` / `qwen/qwen-2.5-math-72b-instruct`)
+4. Built-in Symbolic + Zero-Prior-Knowledge Fallback (always works out of the box with no key)
 """
 import json
 import os
 import re
 import urllib.request
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
-from app.math_engine import solve_math_problem
 from app.pedagogy import enrich_solution_pedagogy
+from app.math_engine import solve_math_problem
 
 
 ZERO_PRIOR_KNOWLEDGE_SYSTEM_PROMPT = """You are EulerAI, an extraordinary human math tutor who teaches with a "Zero-Prior-Knowledge" Deep Concept philosophy.
 CRITICAL PEDAGOGICAL RULES:
-1. Teach as if the learner is encountering THIS specific topic, rule, or theorem for the very first time—WITHOUT condescending "1+1=2" baby talk. Be respectful, intellectually rigorous, and crystal clear.
-2. NAME & EXPLAIN EVERY TOOL BEFORE USING IT: Before applying any formula, identity, derivative rule, matrix theorem, or complex-number rule (e.g., completing the square, chain rule, De Moivre's theorem, integration by parts), first explain WHAT the rule is in plain English, WHY it applies to this exact problem, and WHAT every symbol in the formula represents.
-3. SHOW THE "WHY" BEHIND EVERY STEP: Never jump from Step A to Step B by writing "simplify" or "by inspection." Explicitly show the intermediate algebraic substitution, geometric meaning, or logical transition so someone with zero background in that chapter follows 100% of the logic.
+1. Teach as if the learner is encountering THIS specific chapter, formula, or theorem for the very first time—WITHOUT condescending "1+1=2" baby talk. Be respectful, rigorous, and crystal clear.
+2. EXPLAIN EVERY FORMULA & THEOREM FIRST: Before applying any rule (quadratic formula, chain rule, integration by parts, De Moivre's theorem, matrix determinant, etc.), state WHAT the formula is in plain English, WHY we choose it for this exact problem, and WHAT every letter/symbol inside the formula represents.
+3. NO SKIPPED ALGEBRAIC STEPS: Never jump from Step A to Step B by writing "simplify", "clearly", or "by inspection." Explicitly show the intermediate substitution, algebraic transition, and geometric/logical reason.
 4. Always wrap mathematical expressions in LaTeX ($...$ inline, $$...$$ display)."""
 
 
+PROVIDER_DEFAULTS = {
+    "gemini": "gemini-2.5-flash",
+    "groq": "llama-3.3-70b-versatile",
+    "openrouter": "deepseek/deepseek-r1:free",
+    "openai": "gpt-4o-mini",
+}
+
+
+def get_effective_provider_key(provider: str, settings: Optional[Dict[str, str]] = None) -> str:
+    """Return active API key for gemini, groq, openrouter, or openai from Admin Settings or env var."""
+    settings = settings or {}
+    key_map = {
+        "gemini": ("gemini_api_key", "GEMINI_API_KEY"),
+        "groq": ("groq_api_key", "GROQ_API_KEY"),
+        "openrouter": ("openrouter_api_key", "OPENROUTER_API_KEY"),
+        "openai": ("openai_api_key", "OPENAI_API_KEY"),
+    }
+    db_field, env_name = key_map.get(provider, ("", ""))
+    if db_field:
+        val = (settings.get(db_field) or "").strip()
+        if val:
+            return val
+    if env_name:
+        return os.environ.get(env_name, "").strip()
+    return ""
+
+
 def get_effective_gemini_key(settings: Optional[Dict[str, str]] = None) -> str:
-    """Return GEMINI_API_KEY from Admin Settings first, falling back to environment variable."""
-    if settings:
-        db_key = (settings.get("gemini_api_key") or "").strip()
-        if db_key:
-            return db_key
-    return os.environ.get("GEMINI_API_KEY", "").strip()
+    return get_effective_provider_key("gemini", settings)
 
 
 def mask_api_key(key: str) -> str:
@@ -43,11 +64,32 @@ def mask_api_key(key: str) -> str:
     return f"{k[:6]}••••••••{k[-4:]}"
 
 
-def _call_gemini_text(api_key: str, model: str, prompt: str, temperature: float = 0.25, timeout: int = 18) -> Optional[str]:
+def _resolve_active_llm(settings: Optional[Dict[str, str]] = None) -> Tuple[str, str, str]:
+    """Resolve (provider, api_key, model) honoring explicit selection or first configured free provider."""
+    settings = settings or {}
+    preferred = (settings.get("ai_provider") or "builtin").strip().lower()
+    configured_model = (settings.get("ai_model") or "").strip()
+
+    if preferred in ("gemini", "groq", "openrouter", "openai"):
+        k = get_effective_provider_key(preferred, settings)
+        if k:
+            return preferred, k, configured_model or PROVIDER_DEFAULTS[preferred]
+
+    # Auto-fallback to any configured free provider if preferred key missing and not explicitly builtin
+    if preferred != "builtin":
+        for prov in ("gemini", "groq", "openrouter"):
+            k = get_effective_provider_key(prov, settings)
+            if k:
+                return prov, k, PROVIDER_DEFAULTS[prov]
+
+    return "builtin", "", ""
+
+
+def _call_gemini_text(api_key: str, model: str, prompt: str, temperature: float = 0.25, timeout: int = 20) -> Optional[str]:
     if not api_key:
         return None
     try:
-        mdl = model or "gemini-2.0-flash"
+        mdl = model or "gemini-2.5-flash"
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent?key={api_key}"
         payload = json.dumps({
             "system_instruction": {"parts": [{"text": ZERO_PRIOR_KNOWLEDGE_SYSTEM_PROMPT}]},
@@ -62,22 +104,90 @@ def _call_gemini_text(api_key: str, model: str, prompt: str, temperature: float 
         return None
 
 
+def _call_openai_compat(
+    base_url: str,
+    api_key: str,
+    model: str,
+    messages: List[Dict[str, str]],
+    extra_headers: Optional[Dict[str, str]] = None,
+    temperature: float = 0.25,
+    timeout: int = 22,
+) -> Optional[str]:
+    """Call Groq, OpenRouter, or OpenAI chat completions endpoint."""
+    if not api_key:
+        return None
+    try:
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+            "User-Agent": "EulerAI-Math-Tutor/2.0",
+        }
+        if extra_headers:
+            headers.update(extra_headers)
+        payload = json.dumps({
+            "model": model,
+            "messages": messages,
+            "temperature": temperature,
+        }).encode("utf-8")
+        req = urllib.request.Request(base_url, data=payload, headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            content = data["choices"][0]["message"]["content"]
+            # Strip <think>...</think> blocks from DeepSeek R1 reasoning models cleanly
+            content = re.sub(r"<think>[\s\S]*?</think>", "", content).strip()
+            return content
+    except Exception:
+        return None
+
+
+def _call_active_llm(provider: str, api_key: str, model: str, user_prompt: str, history: Optional[List[Dict[str, str]]] = None, temperature: float = 0.25) -> Optional[str]:
+    if provider == "gemini":
+        return _call_gemini_text(api_key, model, user_prompt, temperature=temperature)
+
+    msgs: List[Dict[str, str]] = [{"role": "system", "content": ZERO_PRIOR_KNOWLEDGE_SYSTEM_PROMPT}]
+    if history:
+        msgs.extend(history)
+    msgs.append({"role": "user", "content": user_prompt})
+
+    if provider == "groq":
+        return _call_openai_compat(
+            "https://api.groq.com/openai/v1/chat/completions",
+            api_key,
+            model or "llama-3.3-70b-versatile",
+            msgs,
+            temperature=temperature,
+        )
+    if provider == "openrouter":
+        return _call_openai_compat(
+            "https://openrouter.ai/api/v1/chat/completions",
+            api_key,
+            model or "deepseek/deepseek-r1:free",
+            msgs,
+            extra_headers={"HTTP-Referer": "https://euler-ai-math-tutor.onrender.com", "X-Title": "EulerAI Math Tutor"},
+            temperature=temperature,
+        )
+    if provider == "openai":
+        return _call_openai_compat(
+            "https://api.openai.com/v1/chat/completions",
+            api_key,
+            model or "gpt-4o-mini",
+            msgs,
+            temperature=temperature,
+        )
+    return None
+
+
 def solve_with_full_pedagogy(problem: str, settings: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
-    """Master solve pipeline: exact symbolic/graph math engine + zero-prior-knowledge pedagogy + optional live Gemini enrichment."""
+    """Master solve pipeline: exact symbolic/graph math engine + zero-prior-knowledge pedagogy + live Gemini/Groq/OpenRouter AI."""
     sol = solve_math_problem(problem)
     sol = enrich_solution_pedagogy(problem, sol)
 
-    settings = settings or {}
-    gemini_key = get_effective_gemini_key(settings)
-    provider = settings.get("ai_provider", "builtin")
-    model = settings.get("ai_model", "gemini-2.0-flash")
-
-    # Enhance with real Gemini API whenever key is configured and provider is gemini (or problem hit general fallback)
-    if gemini_key and (provider == "gemini" or sol.get("topic") == "General Math Guidance"):
-        prompt = f"""Solve and teach this math problem:
+    provider, api_key, model = _resolve_active_llm(settings)
+    if provider != "builtin" and api_key:
+        prompt = f"""Solve and teach this math problem with Zero-Prior-Knowledge rigor:
 Problem: {problem}
 
-Verified symbolic reference (keep mathematical accuracy consistent with this if applicable):
+Verified symbolic reference (preserve exact numerical/algebraic accuracy):
 - Topic: {sol.get('topic')}
 - Reference Answer LaTeX: {sol.get('final_answer_latex')}
 
@@ -88,32 +198,32 @@ Return ONLY valid JSON (no markdown fences) with this exact structure:
   "summary": "2-sentence clear summary of the solution and key insight",
   "final_answer_latex": "Clean LaTeX of the final answer without surrounding $",
   "concept_brief": {{
-    "concept_name": "Name of main theorem/tool",
+    "concept_name": "Name of main theorem/formula",
     "plain_english": "Plain-English explanation of what this rule is",
-    "why_it_applies": "Why this exact rule fits this problem",
+    "why_it_applies": "Why we choose this rule for this specific equation",
     "governing_formula": "LaTeX formula without $",
-    "symbols_legend": [{{"symbol": "x", "meaning": "what x stands for"}}]
+    "symbols_legend": [{{"symbol": "x", "meaning": "what x represents"}}]
   }},
   "steps": [
     {{
       "title": "Actionable step title",
-      "tool_used": "Named rule/property used here",
-      "explanation": "Explicit intermediate substitution and logic",
+      "tool_used": "Named rule/theorem used in this step",
+      "explanation": "Explicit intermediate substitution and algebraic working (no skipped steps)",
       "why_detail": "Why we perform this move (geometric or algebraic intuition)",
       "latex": "LaTeX equation without $"
     }}
   ],
   "exam_steps": [
-    {{"label": "Given | Formula | Step 1 | Final Answer", "text": "Concise formal exam text", "latex": "LaTeX without $"}}
+    {{"label": "Given | Formula | Step 1 | Final Answer", "text": "Concise formal exam-paper step", "latex": "LaTeX without $"}}
   ],
   "hints": [
     {{"level": "Hint 1 — Recognize the Tool", "text": "Non-spoiler hint 1"}},
     {{"level": "Hint 2 — Initial Setup", "text": "Non-spoiler hint 2"}},
     {{"level": "Hint 3 — Key Transformation", "text": "Non-spoiler hint 3"}},
-    {{"level": "Hint 4 — Check Your Answer", "text": "Non-spoiler verification hint"}}
+    {{"level": "Hint 4 — Verify Your Answer", "text": "Non-spoiler verification hint"}}
   ]
 }}"""
-        raw_reply = _call_gemini_text(gemini_key, model, prompt, temperature=0.2, timeout=22)
+        raw_reply = _call_active_llm(provider, api_key, model, prompt, temperature=0.2)
         if raw_reply:
             try:
                 m = re.search(r"\{[\s\S]*\}", raw_reply)
@@ -125,11 +235,12 @@ Return ONLY valid JSON (no markdown fences) with this exact structure:
                         sol["summary"] = parsed.get("summary") or sol["summary"]
                         sol["final_answer_latex"] = parsed.get("final_answer_latex") or sol["final_answer_latex"]
                         sol["steps"] = parsed["steps"]
+                        label_map = {"gemini": "Google Gemini", "groq": "Groq Cloud", "openrouter": "OpenRouter", "openai": "OpenAI"}
                         sol["pedagogy"] = {
                             "concept_brief": parsed.get("concept_brief") or sol["pedagogy"]["concept_brief"],
                             "exam_steps": parsed.get("exam_steps") or sol["pedagogy"]["exam_steps"],
                             "hints": parsed.get("hints") or sol["pedagogy"]["hints"],
-                            "ai_engine": f"Gemini ({model})",
+                            "ai_engine": f"{label_map.get(provider, provider)} ({model})",
                         }
                         return sol
             except Exception:
@@ -140,11 +251,7 @@ Return ONLY valid JSON (no markdown fences) with this exact structure:
 
 
 def scan_math_image(image_data_url: str, source_kind: str = "photo", settings: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
-    """Extract a math equation/problem from a photo or handwriting canvas image.
-
-    Uses Gemini Vision multimodal API when GEMINI_API_KEY is configured, with smart local
-    fallback (SVG text inspection / canvas confirmation) when offline.
-    """
+    """Extract a math equation/problem from a photo or handwriting canvas image (Gemini Vision + local fallback)."""
     m = re.match(r"^data:(image/[a-zA-Z0-9.+\-]+);base64,(.+)$", (image_data_url or "").strip(), re.S)
     if not m:
         return {"ok": False, "error": "Invalid image format. Please upload or draw an image."}
@@ -153,17 +260,17 @@ def scan_math_image(image_data_url: str, source_kind: str = "photo", settings: O
     b64_data = m.group(2)
     settings = settings or {}
     gemini_key = get_effective_gemini_key(settings)
-    model = settings.get("ai_model", "gemini-2.0-flash")
+    model = settings.get("ai_model", "gemini-2.5-flash") if settings.get("ai_provider") == "gemini" else "gemini-2.5-flash"
 
-    # 1. Real Gemini Vision OCR when GEMINI_API_KEY is available
+    # 1. Real Gemini Vision OCR when Google Gemini Free API Key is configured
     if gemini_key:
         try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model or 'gemini-2.0-flash'}:generateContent?key={gemini_key}"
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={gemini_key}"
             prompt = (
                 "Read the handwritten or printed mathematics question/equation in this image. "
                 "Return ONLY valid JSON: {\"extracted_math\": \"clean plain/LaTeX math problem ready to solve\", "
                 "\"confidence\": \"high|medium|low\", \"notes\": \"brief note if anything was ambiguous\"}. "
-                "Convert fractions, integrals, derivatives, powers, and word problems cleanly (e.g. 'x^2 - 5x + 6 = 0' or 'd/dx (x^3 - 3x)')."
+                "Convert fractions, integrals, derivatives, powers, and word problems cleanly."
             )
             payload = json.dumps({
                 "contents": [{
@@ -193,7 +300,7 @@ def scan_math_image(image_data_url: str, source_kind: str = "photo", settings: O
         except Exception:
             pass
 
-    # 2. Local SVG text extraction fallback (for vector math worksheets/diagrams)
+    # 2. Local SVG text extraction fallback
     if mime == "image/svg+xml":
         try:
             import base64
@@ -213,7 +320,7 @@ def scan_math_image(image_data_url: str, source_kind: str = "photo", settings: O
         except Exception:
             pass
 
-    # 3. Offline / No-Key Graceful Guided Fallback
+    # 3. Offline / No-Key Guided Fallback
     return {
         "ok": True,
         "extracted_math": "",
@@ -221,64 +328,10 @@ def scan_math_image(image_data_url: str, source_kind: str = "photo", settings: O
         "engine": "Offline Guided Scanner",
         "confidence": "manual_confirm",
         "notes": (
-            "Your image was captured! To enable automatic handwritten/photo OCR, paste a free GEMINI_API_KEY "
-            "in Admin Console → App Settings. Meanwhile, type or tap the symbols below to confirm the equation and click 'Insert & Solve'."
+            "Image captured! Paste a 100% free Google Gemini API key in Admin Console → App Settings "
+            "to unlock automatic photo/handwriting OCR, or type/verify your equation below and click 'Insert & Solve Now'."
         ),
     }
-
-
-def _try_llm_followup(
-    provider: str,
-    model: str,
-    thread: Dict[str, Any],
-    history: List[Dict[str, Any]],
-    user_message: str,
-    settings: Dict[str, str],
-) -> Optional[str]:
-    """Live Gemini or OpenAI conversational follow-up with full Zero-Prior-Knowledge context."""
-    gemini_key = get_effective_gemini_key(settings)
-    if gemini_key and provider in ("gemini", "builtin"):
-        convo = "\n".join(f"{m['sender'].upper()}: {m['content']}" for m in history[-8:])
-        prompt = (
-            f"Original Problem: {thread['original_problem']}\n"
-            f"Topic: {thread['topic']}\n"
-            f"Conversation so far:\n{convo}\n"
-            f"Student follow-up question: {user_message}\n\n"
-            "Answer with our Zero-Prior-Knowledge Deep Concept style: name the exact rule, explain WHY each step works, "
-            "and use $...$ / $$...$$ LaTeX cleanly."
-        )
-        ans = _call_gemini_text(gemini_key, model or "gemini-2.0-flash", prompt, temperature=0.3, timeout=16)
-        if ans:
-            return ans
-
-    if provider == "openai":
-        api_key = os.environ.get("OPENAI_API_KEY", "").strip()
-        if not api_key:
-            return None
-        try:
-            url = "https://api.openai.com/v1/chat/completions"
-            msgs = [
-                {
-                    "role": "system",
-                    "content": ZERO_PRIOR_KNOWLEDGE_SYSTEM_PROMPT + f"\nOriginal problem: {thread['original_problem']} (Topic: {thread['topic']}).",
-                }
-            ]
-            for m in history[-8:]:
-                msgs.append({"role": "user" if m["sender"] == "user" else "assistant", "content": m["content"]})
-            msgs.append({"role": "user", "content": user_message})
-            payload = json.dumps({"model": model or "gpt-4o-mini", "messages": msgs, "temperature": 0.3}).encode("utf-8")
-            req = urllib.request.Request(
-                url,
-                data=payload,
-                headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
-            )
-            with urllib.request.urlopen(req, timeout=14) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                return data["choices"][0]["message"]["content"]
-        except Exception:
-            return None
-
-    return None
 
 
 def generate_followup_reply(
@@ -298,11 +351,19 @@ def generate_followup_reply(
     topic = thread.get("topic", "Mathematics")
     original = thread.get("original_problem", "")
 
-    # 1. Optional live Gemini / OpenAI follow-up when API key is configured
-    provider = settings.get("ai_provider", "builtin")
-    llm_text = _try_llm_followup(provider, settings.get("ai_model", ""), thread, history, msg, settings)
-    if llm_text:
-        return {"content": llm_text, "latex": "", "steps": [], "graph": None}
+    # 1. Active Free LLM Provider (Gemini / Groq / OpenRouter) if configured
+    provider, api_key, model = _resolve_active_llm(settings)
+    if provider != "builtin" and api_key:
+        convo_text = "\n".join(f"{m['sender'].upper()}: {m['content']}" for m in history[-8:])
+        prompt = (
+            f"Original Problem: {original}\nTopic: {topic}\n"
+            f"Conversation so far:\n{convo_text}\n"
+            f"Student follow-up doubt: {msg}\n\n"
+            "Explain clearly with Zero-Prior-Knowledge rigor (name every rule/symbol, show exact intermediate algebra, no baby talk)."
+        )
+        ans = _call_active_llm(provider, api_key, model, prompt, temperature=0.3)
+        if ans:
+            return {"content": ans, "latex": "", "steps": [], "graph": None}
 
     # 2. Specific step question (e.g., "Why did we divide by 2 in step 3?")
     step_m = re.search(r"step\s*(\d+)", low)
@@ -315,17 +376,17 @@ def generate_followup_reply(
             if "divide" in low:
                 why_extra += (
                     "\n- **Algebraic balance:** Dividing every term on both sides by the same non-zero factor "
-                    "scales the equation uniformly without altering its solution set, isolating the target coefficient to 1."
+                    "scales the equation uniformly without altering its solution set, isolating the coefficient to 1."
                 )
             elif "minus" in low or "negative" in low or "sign" in low:
                 why_extra += (
                     "\n- **Inverse operation:** Moving a term across the equals sign applies its additive inverse "
-                    "to both sides, which reverses its sign while keeping the equality exact."
+                    "to both sides, reversing its sign while keeping equality exact."
                 )
             elif "square root" in low or "sqrt" in low:
                 why_extra += (
                     "\n- **Two branches (±):** Because both $(+k)^2$ and $(-k)^2$ equal $k^2$, taking a square root "
-                    "requires $\\pm$; when the quantity inside is negative, $i = \\sqrt{-1}$ lifts the solution into the complex plane."
+                    "introduces $\\pm$; when the quantity inside is negative, $i = \\sqrt{-1}$ lifts the solution into the complex plane."
                 )
             return {
                 "content": (
@@ -333,14 +394,14 @@ def generate_followup_reply(
                     f"- **Named Tool Applied:** *{tool}*\n"
                     f"- **What happened:** {st['explanation']}\n"
                     f"- **Why it works here:** {why_extra}\n\n"
-                    "If you'd like, ask me what any symbol in this step represents or click **Generate 3 Similar Practice Problems** to test your grasp."
+                    "Ask me what any symbol represents, or click **Generate 3 Similar Practice Questions** to practice!"
                 ),
                 "latex": st.get("latex", ""),
                 "steps": [],
                 "graph": None,
             }
 
-    # 3. Symbol / concept meaning question ("what does delta mean?", "what is i?", "what is gradient?")
+    # 3. Symbol / concept meaning question
     if any(k in low for k in ("what is", "what does", "symbol", "mean", "concept", "rule", "theorem")):
         legend = concept.get("symbols_legend") or []
         legend_lines = "\n".join(f"- **`{item['symbol']}`**: {item['meaning']}" for item in legend)
@@ -360,16 +421,15 @@ def generate_followup_reply(
     # 4. Simpler / alternative method request
     if any(k in low for k in ("simpler", "easier", "another method", "different way", "alternative", "intuitive", "intuition")):
         alt_text = alt_method or (
-            "View the problem geometrically as well as algebraically: every symbolic transformation corresponds to "
-            "preserving the intersection, slope, or area shown in the interactive graph above. You can also drag "
-            "the parameter sliders under the graph to see how each coefficient changes the solution in real time."
+            "View the problem both algebraically and geometrically: every symbolic transformation corresponds directly "
+            "to the intersection, tangent slope, or area in the interactive graph above. Try dragging the parameter "
+            "sliders below the graph to see how each coefficient affects the solution live."
         )
         return {
             "content": (
                 f"Here is an alternative, intuition-first perspective on `{original}`:\n\n"
                 f"**Alternative Method:** {alt_text}\n\n"
-                "**Verification Habit:** Always substitute your final answer back into the original equation—if the "
-                "left-hand side and right-hand side evaluate identically, your solution is guaranteed correct."
+                "**Verification Habit:** Always substitute your final answer back into the original equation—matching LHS and RHS confirms correctness."
             ),
             "latex": final_latex,
             "steps": [],
@@ -382,11 +442,7 @@ def generate_followup_reply(
         qs = generate_three_practice_problems(topic, original)
         lines = "\n".join(f"{i+1}. `{q['problem']}` — *Hint:* {q['hint']}" for i, q in enumerate(qs))
         return {
-            "content": (
-                f"Here are **3 fresh {topic} practice problems** matched to your current level:\n\n"
-                f"{lines}\n\n"
-                "Try one yourself, or paste any of them into the top bar to walk through it step-by-step!"
-            ),
+            "content": f"Here are **3 fresh {topic} practice questions**:\n\n{lines}\n\nPaste any of them into the search bar to solve step-by-step!",
             "latex": "",
             "steps": [],
             "graph": None,
@@ -418,7 +474,7 @@ def generate_followup_reply(
             "- *\"Why did we do that in step 2?\"*\n"
             "- *\"What do the symbols in this formula mean?\"*\n"
             "- *\"Can you explain this using a simpler method?\"*\n"
-            "- Or type any sub-expression to compute and visualize it right here!"
+            "- Or type `next` if you are working through an uploaded PDF worksheet!"
         ),
         "latex": final_latex,
         "steps": [],

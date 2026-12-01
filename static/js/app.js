@@ -257,42 +257,14 @@ function initTutorUI(closeSidebar) {
     renderPdfBanner();
   });
 
-  // "+" Share Community Solution Picture triggers
-  const openCommunityUpload = () => {
-    openUploadModal({
-      problemText: state.activeThread?.original_problem || searchInput.value.trim(),
-      topic: state.activeThread?.topic || "Algebra",
-      threadId: state.activeThread?.id || null,
-    });
-  };
-  document.getElementById("btn-add-pic-search")?.addEventListener("click", openCommunityUpload);
-  document.getElementById("btn-share-solution-strip")?.addEventListener("click", openCommunityUpload);
-  document.getElementById("btn-add-pic-thread")?.addEventListener("click", openCommunityUpload);
-  document.getElementById("btn-add-pic-panel")?.addEventListener("click", openCommunityUpload);
-
-  // Action Bar: Generate 3 Practice Problems, Download PDF, Listen Aloud
-  document.getElementById("btn-gen-practice")?.addEventListener("click", async () => {
+  // ONLY after a question is solved: Community upload panel button
+  document.getElementById("btn-add-pic-panel")?.addEventListener("click", () => {
     if (!state.activeThread) return;
-    const btn = document.getElementById("btn-gen-practice");
-    btn.disabled = true;
-    btn.textContent = "Generating...";
-    try {
-      const res = await apiRequest(`/api/tutor/threads/${state.activeThread.id}/practice`, { method: "POST" });
-      renderPracticeQuiz(res.practice_problems || [], res.topic);
-    } catch (err) {
-      showToast(err.message, "error");
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "🎯 Generate 3 Similar Practice Problems";
-    }
-  });
-
-  document.getElementById("btn-download-pdf")?.addEventListener("click", () => {
-    downloadSolutionAsPdf(state.activeThread, state.activeMessages);
-  });
-
-  document.getElementById("btn-listen-aloud")?.addEventListener("click", (e) => {
-    toggleSpeakTutor(e.currentTarget, state.activeThread, state.activeMessages);
+    openUploadModal({
+      problemText: state.activeThread.original_problem,
+      topic: state.activeThread.topic || "Algebra",
+      threadId: state.activeThread.id,
+    });
   });
 
   // New problem reset
@@ -633,7 +605,7 @@ function buildMessageCard(msg) {
     ${headerHtml}
     <div class="mode-tabs">
       <button type="button" class="mode-tab active" data-mode="deep">🧠 Deep Concept Tutor</button>
-      <button type="button" class="mode-tab" data-mode="exam">📝 Exam Full-Marks Format</button>
+      <button type="button" class="mode-tab" data-mode="exam">📝 Exam Full-Marks Steps</button>
       <button type="button" class="mode-tab" data-mode="hints">💡 Hint-by-Hint Mode</button>
     </div>
 
@@ -652,9 +624,9 @@ function buildMessageCard(msg) {
       <div class="steps-list">${deepStepsHtml}</div>
     </div>
 
-    <!-- Mode 2: Exam Full-Marks Format -->
+    <!-- Mode 2: Exam Full-Marks Steps -->
     <div class="mode-pane" data-pane="exam">
-      <p class="muted small" style="margin:0 0 0.65rem;">Clean, formal derivation formatted exactly as you should write it on an exam for full marks.</p>
+      <p class="muted small" style="margin:0 0 0.65rem;">Clean, formal derivation formatted exactly as you should write it on an exam paper for full marks.</p>
       ${examHtml}
     </div>
 
@@ -702,6 +674,56 @@ function buildMessageCard(msg) {
 
   // Dynamic 2D / 3D / Complex Graph + Interactive Parameter Sliders
   if (msg.graph) appendGraphBlock(card, msg.graph);
+
+  // Answer Card Action Bar (ONLY shown inside solved Answer Card — NEVER in top search bar!)
+  const actionBar = document.createElement("div");
+  actionBar.className = "solution-action-bar";
+  actionBar.style.borderTop = "1px solid var(--border)";
+  actionBar.style.paddingTop = "0.85rem";
+  actionBar.innerHTML = `
+    <button type="button" class="btn btn-primary btn-sm" data-card-upload-ans="1">
+      ➕ Upload Your Handwritten Answer Photo
+    </button>
+    <button type="button" class="btn btn-outline btn-sm" data-card-practice="1">
+      🎯 Generate 3 Similar Practice Questions
+    </button>
+    <button type="button" class="btn btn-outline btn-sm" data-card-pdf="1">
+      📥 Download Solution as PDF
+    </button>
+    <button type="button" class="btn btn-outline btn-sm" data-card-listen="1">
+      🔊 Listen Aloud
+    </button>
+  `;
+  actionBar.querySelector("[data-card-upload-ans]")?.addEventListener("click", () => {
+    if (!state.activeThread) return;
+    openUploadModal({
+      problemText: state.activeThread.original_problem,
+      topic: state.activeThread.topic || "Algebra",
+      threadId: state.activeThread.id,
+    });
+  });
+  actionBar.querySelector("[data-card-practice]")?.addEventListener("click", async (e) => {
+    if (!state.activeThread) return;
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = "Generating...";
+    try {
+      const res = await apiRequest(`/api/tutor/threads/${state.activeThread.id}/practice`, { method: "POST" });
+      renderPracticeQuiz(res.practice_problems || [], res.topic);
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "🎯 Generate 3 Similar Practice Questions";
+    }
+  });
+  actionBar.querySelector("[data-card-pdf]")?.addEventListener("click", () => {
+    downloadSolutionAsPdf(state.activeThread, state.activeMessages);
+  });
+  actionBar.querySelector("[data-card-listen]")?.addEventListener("click", (e) => {
+    toggleSpeakTutor(e.currentTarget, state.activeThread, state.activeMessages);
+  });
+  card.appendChild(actionBar);
 
   return card;
 }

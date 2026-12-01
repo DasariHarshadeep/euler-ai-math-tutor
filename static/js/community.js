@@ -67,7 +67,7 @@ export function renderCommunityCards(containerEl, solutions, currentUser, { onCh
       <div class="comm-img-wrap" data-zoom="1">
         <img src="${escapeHtml(sol.image_url)}" alt="Community solution for ${escapeHtml(sol.problem_text)}" loading="lazy" />
         <span class="comm-match-badge">${escapeHtml(matchLabel)}</span>
-        ${sol.is_verified_solution ? `<span class="comm-verified-badge">✓ Verified Solution</span>` : ""}
+        ${sol.is_verified_solution ? `<span class="comm-verified-badge">✓ Verified by Admin</span>` : ""}
       </div>
       <div class="comm-body">
         <div class="comm-problem">${escapeHtml(sol.problem_text)}</div>

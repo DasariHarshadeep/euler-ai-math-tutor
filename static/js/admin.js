@@ -276,7 +276,7 @@ async function renderModerationTab(filterStatus = "all") {
                     <div class="comm-img-wrap" data-mod-zoom="${item.id}">
                       <img src="${escapeHtml(item.image_url)}" alt="Solution" />
                       <span class="comm-match-badge">${escapeHtml(item.moderation_status)}</span>
-                      ${item.is_verified_solution ? `<span class="comm-verified-badge">✓ Verified Solution</span>` : ""}
+                      ${item.is_verified_solution ? `<span class="comm-verified-badge">✓ Verified by Admin</span>` : ""}
                     </div>
                     <div class="comm-body">
                       <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -286,7 +286,7 @@ async function renderModerationTab(filterStatus = "all") {
                       <div class="comm-problem">${escapeHtml(item.problem_text)}</div>
                       <div class="comm-caption">${escapeHtml(item.caption || "")}${item.moderation_note ? `<br/><strong>Note:</strong> ${escapeHtml(item.moderation_note)}` : ""}</div>
                       <div class="table-actions" style="padding-top:0.5rem;border-top:1px solid var(--border);">
-                        <button class="btn ${item.is_verified_solution ? "btn-success" : "btn-outline"} btn-sm" data-mod-verify="${item.id}" data-verified="${item.is_verified_solution ? "1" : "0"}">${item.is_verified_solution ? "✓ Verified" : "✓ Verify Solution"}</button>
+                        <button class="btn ${item.is_verified_solution ? "btn-success" : "btn-outline"} btn-sm" data-mod-verify="${item.id}" data-verified="${item.is_verified_solution ? "1" : "0"}">${item.is_verified_solution ? "✓ Verified by Admin" : "✓ Verify by Admin"}</button>
                         <button class="btn btn-success btn-sm" data-mod-action="${item.id}" data-mod-status="approved">Approve</button>
                         <button class="btn btn-amber btn-sm" data-mod-action="${item.id}" data-mod-status="flagged">Flag</button>
                         <button class="btn btn-outline btn-sm" data-mod-action="${item.id}" data-mod-status="rejected">Reject</button>
@@ -361,59 +361,105 @@ async function renderModerationTab(filterStatus = "all") {
 function renderSettingsTab(settings, currentUser, onSettingsUpdated) {
   const el = document.getElementById("admin-tab-settings");
   const isPrimaryAdmin = currentUser?.role === "admin";
-  const gemConfigured = Boolean(settings.gemini_api_key_configured);
-  const gemStatusText = gemConfigured
-    ? `Active (${settings.gemini_api_key_masked} via ${settings.gemini_api_key_source})`
-    : "Not configured (using built-in Symbolic + Zero-Prior-Knowledge Engine)";
+
+  const statusLine = (prov) => {
+    const ok = Boolean(settings[`${prov}_api_key_configured`]);
+    return ok
+      ? `<span class="pill pill-emerald">Active: ${escapeHtml(settings[`${prov}_api_key_masked`])}</span>`
+      : `<span class="pill">Not configured</span>`;
+  };
 
   el.innerHTML = `
-    <form id="form-admin-settings" class="settings-card">
+    <form id="form-admin-settings" class="settings-card" style="max-width:780px;">
       <div class="setting-row">
         <div><strong>Application Name</strong><div class="small muted">Displayed in the top navigation bar.</div></div>
         <input id="set-app-name" class="input" style="max-width:260px;" value="${escapeHtml(settings.app_name || "EulerAI Math Tutor")}" />
       </div>
       <div class="setting-row">
-        <div><strong>Auto-Approve Community Pictures</strong><div class="small muted">If disabled, new user uploads go to Pending Moderation Queue first.</div></div>
-        <select id="set-auto-approve" class="input" style="max-width:160px;">
+        <div><strong>Auto-Approve Community Pictures</strong><div class="small muted">If disabled, new uploads go to Pending Moderation Queue first.</div></div>
+        <select id="set-auto-approve" class="input" style="max-width:170px;">
           <option value="true" ${settings.community_auto_approve === "true" ? "selected" : ""}>Enabled</option>
           <option value="false" ${settings.community_auto_approve === "false" ? "selected" : ""}>Require Approval</option>
         </select>
       </div>
       <div class="setting-row">
         <div><strong>Allow New Registrations</strong><div class="small muted">Enable or pause Path A onboarding for new users.</div></div>
-        <select id="set-allow-reg" class="input" style="max-width:160px;">
+        <select id="set-allow-reg" class="input" style="max-width:170px;">
           <option value="true" ${settings.allow_new_registrations === "true" ? "selected" : ""}>Open</option>
           <option value="false" ${settings.allow_new_registrations === "false" ? "selected" : ""}>Paused</option>
         </select>
       </div>
-      <div class="setting-row">
-        <div><strong>AI Tutor Engine</strong><div class="small muted">Built-in Symbolic Engine works offline; Gemini adds live AI tutoring, PDF Vision &amp; Photo OCR.</div></div>
-        <select id="set-ai-provider" class="input" style="max-width:190px;">
-          <option value="builtin" ${settings.ai_provider === "builtin" ? "selected" : ""}>Built-in Symbolic AI</option>
-          <option value="gemini" ${settings.ai_provider === "gemini" ? "selected" : ""}>Gemini API + Fallback</option>
-          <option value="openai" ${settings.ai_provider === "openai" ? "selected" : ""}>OpenAI API + Fallback</option>
-        </select>
+
+      <div class="setting-row" style="align-items:flex-start;">
+        <div>
+          <strong>🤖 Active AI Tutor Provider</strong>
+          <div class="small muted">Choose any of the 3 best 100% free AI providers, or keep Built-in Symbolic Fallback.</div>
+        </div>
+        <div style="display:grid;gap:0.45rem;width:270px;">
+          <select id="set-ai-provider" class="input">
+            <option value="builtin" ${settings.ai_provider === "builtin" ? "selected" : ""}>Built-in Symbolic Fallback (No Key)</option>
+            <option value="gemini" ${settings.ai_provider === "gemini" ? "selected" : ""}>1. Google Gemini Free API</option>
+            <option value="groq" ${settings.ai_provider === "groq" ? "selected" : ""}>2. Groq Cloud Free API</option>
+            <option value="openrouter" ${settings.ai_provider === "openrouter" ? "selected" : ""}>3. OpenRouter Free Models</option>
+          </select>
+          <input id="set-ai-model" class="input input-sm" list="free-model-presets" value="${escapeHtml(settings.ai_model || "gemini-2.5-flash")}" placeholder="Model ID" />
+          <datalist id="free-model-presets">
+            <option value="gemini-2.5-flash">Google Gemini 2.5 Flash (Free)</option>
+            <option value="llama-3.3-70b-versatile">Groq Llama 3.3 70B (Free)</option>
+            <option value="deepseek-r1-distill-llama-70b">Groq DeepSeek R1 70B (Free)</option>
+            <option value="deepseek/deepseek-r1:free">OpenRouter DeepSeek R1 (Free)</option>
+            <option value="qwen/qwen-2.5-math-72b-instruct">OpenRouter Qwen 2.5 Math 72B</option>
+          </datalist>
+        </div>
       </div>
-      <div class="setting-row">
-        <div><strong>Gemini Model</strong><div class="small muted">Used when Gemini API Key is active.</div></div>
-        <input id="set-ai-model" class="input" style="max-width:220px;" value="${escapeHtml(settings.ai_model || "gemini-2.0-flash")}" />
-      </div>
+
       ${
         isPrimaryAdmin
-          ? `<div class="setting-row" style="align-items:flex-start;">
-              <div>
-                <strong>🔑 Live GEMINI_API_KEY (Primary Admin Only)</strong>
-                <div class="small muted">Paste or update your Gemini API key live — takes effect immediately without restarting the server.<br/>Status: <strong>${escapeHtml(gemStatusText)}</strong></div>
+          ? `<div style="border-top:1px dashed var(--border-strong);margin-top:0.5rem;padding-top:0.85rem;">
+              <div style="font-weight:800;margin-bottom:0.35rem;">🔑 100% Free AI Provider API Keys (Primary Admin Only · Live Without Restart)</div>
+              <p class="small muted" style="margin:0 0 0.75rem;">Paste any free key below and click Save — updates immediately with zero server restart.</p>
+
+              <div class="setting-row" style="align-items:flex-start;">
+                <div>
+                  <strong>1. Google Gemini Free API</strong> ${statusLine("gemini")}
+                  <div class="small muted">Model: <code>gemini-2.5-flash</code> · Also unlocks Photo/Canvas OCR &amp; Scanned PDFs.<br/>
+                  <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:var(--accent);font-weight:600;">→ Get 100% Free Key at Google AI Studio</a></div>
+                </div>
+                <div style="display:grid;gap:0.35rem;width:250px;">
+                  <input id="set-gemini-key" type="password" class="input input-sm" placeholder="${settings.gemini_api_key_configured ? "Paste new key to replace..." : "Paste AIzaSy... key"}" autocomplete="off" />
+                  ${settings.gemini_api_key_configured ? `<button type="button" class="btn btn-danger btn-sm" data-clear-provider="gemini">Clear Gemini Key</button>` : ""}
+                </div>
               </div>
-              <div style="display:grid;gap:0.4rem;width:260px;">
-                <input id="set-gemini-key" type="password" class="input" placeholder="${gemConfigured ? "Paste new key to replace..." : "Paste AIzaSy... key"}" autocomplete="off" />
-                ${gemConfigured ? `<button type="button" id="btn-clear-gemini-key" class="btn btn-danger btn-sm">Clear Stored Key</button>` : ""}
+
+              <div class="setting-row" style="align-items:flex-start;">
+                <div>
+                  <strong>2. Groq Cloud Free API</strong> ${statusLine("groq")}
+                  <div class="small muted">Models: <code>llama-3.3-70b-versatile</code> or <code>deepseek-r1-distill-llama-70b</code> (Ultra-fast).<br/>
+                  <a href="https://console.groq.com/keys" target="_blank" rel="noopener" style="color:var(--accent);font-weight:600;">→ Get 100% Free Key at Groq Console</a></div>
+                </div>
+                <div style="display:grid;gap:0.35rem;width:250px;">
+                  <input id="set-groq-key" type="password" class="input input-sm" placeholder="${settings.groq_api_key_configured ? "Paste new key to replace..." : "Paste gsk_... key"}" autocomplete="off" />
+                  ${settings.groq_api_key_configured ? `<button type="button" class="btn btn-danger btn-sm" data-clear-provider="groq">Clear Groq Key</button>` : ""}
+                </div>
+              </div>
+
+              <div class="setting-row" style="align-items:flex-start;">
+                <div>
+                  <strong>3. OpenRouter Free Models API</strong> ${statusLine("openrouter")}
+                  <div class="small muted">Models: <code>deepseek/deepseek-r1:free</code> or <code>qwen/qwen-2.5-math-72b-instruct</code>.<br/>
+                  <a href="https://openrouter.ai/keys" target="_blank" rel="noopener" style="color:var(--accent);font-weight:600;">→ Get 100% Free Key at OpenRouter</a></div>
+                </div>
+                <div style="display:grid;gap:0.35rem;width:250px;">
+                  <input id="set-openrouter-key" type="password" class="input input-sm" placeholder="${settings.openrouter_api_key_configured ? "Paste new key to replace..." : "Paste sk-or-... key"}" autocomplete="off" />
+                  ${settings.openrouter_api_key_configured ? `<button type="button" class="btn btn-danger btn-sm" data-clear-provider="openrouter">Clear OpenRouter Key</button>` : ""}
+                </div>
               </div>
             </div>`
           : `<div class="setting-row">
-              <div><strong>🔑 GEMINI_API_KEY Status</strong><div class="small muted">${escapeHtml(gemStatusText)} (Only Primary Admin can edit)</div></div>
+              <div><strong>🔑 Free AI Provider Keys</strong><div class="small muted">Gemini: ${statusLine("gemini")} · Groq: ${statusLine("groq")} · OpenRouter: ${statusLine("openrouter")} (Primary Admin edits keys)</div></div>
             </div>`
       }
+
       <div class="setting-row">
         <div><strong>Announcement Banner</strong><div class="small muted">Optional global notice shown to all signed-in learners.</div></div>
         <input id="set-banner" class="input" style="max-width:280px;" placeholder="Leave blank to hide" value="${escapeHtml(settings.announcement_banner || "")}" />
@@ -424,18 +470,34 @@ function renderSettingsTab(settings, currentUser, onSettingsUpdated) {
     </form>
   `;
 
-  document.getElementById("btn-clear-gemini-key")?.addEventListener("click", async () => {
-    if (!confirm("Remove the stored GEMINI_API_KEY and revert to built-in symbolic mode?")) return;
-    try {
-      const res = await apiRequest("/api/admin/settings", {
-        method: "PATCH",
-        body: { clear_gemini_key: true, ai_provider: "builtin" },
-      });
-      showToast("Gemini API key cleared.", "success");
-      renderSettingsTab(res.settings, currentUser, onSettingsUpdated);
-    } catch (err) {
-      showToast(err.message, "error");
-    }
+  // Auto-fill recommended model when switching provider dropdown
+  const provSel = document.getElementById("set-ai-provider");
+  const modelInp = document.getElementById("set-ai-model");
+  const defaultModels = {
+    gemini: "gemini-2.5-flash",
+    groq: "llama-3.3-70b-versatile",
+    openrouter: "deepseek/deepseek-r1:free",
+    builtin: "euler-symbolic-v2",
+  };
+  provSel?.addEventListener("change", () => {
+    if (defaultModels[provSel.value] && modelInp) modelInp.value = defaultModels[provSel.value];
+  });
+
+  el.querySelectorAll("[data-clear-provider]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const prov = btn.dataset.clearProvider;
+      if (!confirm(`Clear the stored ${prov.toUpperCase()} API key?`)) return;
+      try {
+        const res = await apiRequest("/api/admin/settings", {
+          method: "PATCH",
+          body: { [`clear_${prov}_key`]: true },
+        });
+        showToast(`${prov.toUpperCase()} key cleared.`, "success");
+        renderSettingsTab(res.settings, currentUser, onSettingsUpdated);
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
   });
 
   document.getElementById("form-admin-settings")?.addEventListener("submit", async (e) => {
@@ -448,15 +510,16 @@ function renderSettingsTab(settings, currentUser, onSettingsUpdated) {
       ai_model: document.getElementById("set-ai-model").value.trim(),
       announcement_banner: document.getElementById("set-banner").value.trim(),
     };
-    const gemInput = document.getElementById("set-gemini-key");
-    if (isPrimaryAdmin && gemInput && gemInput.value.trim()) {
-      payload.gemini_api_key = gemInput.value.trim();
+    if (isPrimaryAdmin) {
+      const gKey = document.getElementById("set-gemini-key")?.value.trim();
+      const qKey = document.getElementById("set-groq-key")?.value.trim();
+      const oKey = document.getElementById("set-openrouter-key")?.value.trim();
+      if (gKey) payload.gemini_api_key = gKey;
+      if (qKey) payload.groq_api_key = qKey;
+      if (oKey) payload.openrouter_api_key = oKey;
     }
     try {
-      const res = await apiRequest("/api/admin/settings", {
-        method: "PATCH",
-        body: payload,
-      });
+      const res = await apiRequest("/api/admin/settings", { method: "PATCH", body: payload });
       showToast(res.message, "success");
       renderSettingsTab(res.settings, currentUser, onSettingsUpdated);
       if (onSettingsUpdated) onSettingsUpdated(res.settings);

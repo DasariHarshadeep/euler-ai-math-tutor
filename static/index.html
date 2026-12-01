@@ -278,20 +278,17 @@
       <main class="main-stage">
         <!-- ================= VIEW 1: AI MATH TUTOR ================= -->
         <section id="view-tutor" class="stage-view active">
-          <!-- Smart Search & Input Bar -->
+          <!-- Smart Search & Input Bar (Question-Asking Tools ONLY) -->
           <div class="solver-bar-card">
             <form id="form-solve" class="solver-input-row">
-              <button type="button" id="btn-add-pic-search" class="plus-btn" title="Add Community Solution Picture (share your handwritten answer)" aria-label="Add community solution picture">
-                +
-              </button>
               <input
                 id="math-search-input"
                 type="text"
                 class="solver-input"
-                placeholder="Type, speak, scan, or upload a PDF worksheet: x^2 - 5x + 6 = 0, d/dx(sin(x)*x^2), z = x^2 - y^2..."
+                placeholder="Type, speak, scan a question, or upload a PDF worksheet: x^2 - 5x + 6 = 0, d/dx(sin(x)*x^2), z = x^2 - y^2..."
                 autocomplete="off"
               />
-              <button type="button" id="btn-voice-search" class="icon-btn" title="Voice Input — Speak your math problem">
+              <button type="button" id="btn-voice-search" class="icon-btn" title="Voice Input — Speak your math question">
                 🎤
               </button>
               <button type="button" id="btn-toggle-keyboard" class="icon-btn kb-toggle" title="Toggle Interactive Math Keyboard">
@@ -300,17 +297,14 @@
               <button type="submit" class="btn btn-primary solver-submit">Solve</button>
             </form>
 
-            <!-- Dedicated Action Strip: PDF Worksheet One-by-One | Snap-to-Solve | Share Community Answer -->
+            <!-- Dedicated Question-Input Strip (NO upload-answer '+' button before a question is asked!) -->
             <div class="solver-tools-strip">
               <label class="tool-chip tool-pdf" title="Upload a PDF worksheet or exam and solve questions strictly one-by-one">
-                📄 Upload PDF Worksheet / Exam
+                📄 Upload PDF
                 <input id="pdf-upload-input" type="file" accept="application/pdf,.pdf" class="sr-only" />
               </label>
-              <button type="button" id="btn-scan-question" class="tool-chip tool-scan" title="Snap a photo of a math question or draw on the handwriting canvas to solve it">
-                📷 Scan Question / Draw
-              </button>
-              <button type="button" id="btn-share-solution-strip" class="tool-chip tool-comm" title="Upload a photo of your own worked solution to share with the community">
-                ➕ Share Community Solution Picture
+              <button type="button" id="btn-scan-question" class="tool-chip tool-scan" title="Take/upload a photo of a math question or draw on the scratchpad to solve">
+                📷 Scan Question
               </button>
             </div>
 
@@ -386,26 +380,11 @@
                 </div>
                 <h2 id="thread-title" class="thread-title"></h2>
               </div>
-              <button type="button" id="btn-add-pic-thread" class="btn btn-outline btn-sm">
-                <span class="plus-inline">+</span> Add Solution Picture
-              </button>
             </div>
 
-            <!-- Messages Stream (Initial Solution + 3 Modes + Steps + Graphs + Follow-ups) -->
+            <!-- Messages Stream (Initial Answer Card with 3 Modes + Upload Answer + Practice + PDF Export + Graphs + Follow-ups) -->
             <div id="thread-messages" class="messages-stream"></div>
 
-            <!-- Action Bar: Practice Quiz + Download PDF + Listen Aloud -->
-            <div class="solution-action-bar">
-              <button type="button" id="btn-gen-practice" class="btn btn-outline btn-sm">
-                🎯 Generate 3 Similar Practice Problems
-              </button>
-              <button type="button" id="btn-download-pdf" class="btn btn-outline btn-sm">
-                📥 Download Solution as PDF
-              </button>
-              <button type="button" id="btn-listen-aloud" class="btn btn-outline btn-sm">
-                🔊 Listen Aloud
-              </button>
-            </div>
             <div id="practice-quiz-panel" class="practice-panel hidden"></div>
 
             <!-- Community Contributed Solutions Panel -->
@@ -413,10 +392,10 @@
               <div class="community-panel-header">
                 <div>
                   <h3>📸 Community Contributed Solutions</h3>
-                  <p class="muted small">Handwritten notes &amp; worked solutions shared by learners for this problem.</p>
+                  <p class="muted small">Handwritten notes &amp; worked answers shared by learners for this exact question.</p>
                 </div>
                 <button type="button" id="btn-add-pic-panel" class="btn btn-primary btn-sm">
-                  + Contribute Picture
+                  ➕ Upload Your Handwritten Answer Photo
                 </button>
               </div>
               <div id="thread-community-grid" class="community-grid"></div>

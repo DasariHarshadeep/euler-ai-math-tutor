@@ -13,15 +13,20 @@ from app.config import (
 )
 from app.db import db_session, get_settings, log_audit, serialize_user, utc_now
 from app.security import hash_password, validate_password_strength
-from app.tutor_ai import get_effective_gemini_key, mask_api_key
+from app.tutor_ai import get_effective_provider_key, mask_api_key
+
+
+_SECRET_SETTING_KEYS = ("gemini_api_key", "groq_api_key", "openrouter_api_key")
 
 
 def _sanitize_settings_for_admin(settings: Dict[str, str]) -> Dict[str, Any]:
-    out: Dict[str, Any] = {k: v for k, v in settings.items() if k != "gemini_api_key"}
-    eff = get_effective_gemini_key(settings)
-    out["gemini_api_key_configured"] = bool(eff)
-    out["gemini_api_key_masked"] = mask_api_key(eff) if eff else ""
-    out["gemini_api_key_source"] = "admin_console" if (settings.get("gemini_api_key") or "").strip() else ("env_var" if eff else "none")
+    out: Dict[str, Any] = {k: v for k, v in settings.items() if k not in _SECRET_SETTING_KEYS}
+    for prov in ("gemini", "groq", "openrouter"):
+        db_field = f"{prov}_api_key"
+        eff = get_effective_provider_key(prov, settings)
+        out[f"{prov}_api_key_configured"] = bool(eff)
+        out[f"{prov}_api_key_masked"] = mask_api_key(eff) if eff else ""
+        out[f"{prov}_api_key_source"] = "admin_console" if (settings.get(db_field) or "").strip() else ("env_var" if eff else "none")
     return out
 
 
@@ -442,18 +447,24 @@ def handle_admin_update_settings(user: Dict[str, Any], body: Dict[str, Any]) -> 
     }
     updates = {k: str(v).strip() for k, v in body.items() if k in allowed_keys}
 
-    # Primary Admin ONLY can set or clear live GEMINI_API_KEY directly in Admin Console without restarting server!
-    if "gemini_api_key" in body or body.get("clear_gemini_key"):
+    # Primary Admin ONLY can set or clear live free AI provider keys (Gemini, Groq, OpenRouter) without restart!
+    secret_actions_requested = any(
+        (f"{p}_api_key" in body) or body.get(f"clear_{p}_key")
+        for p in ("gemini", "groq", "openrouter")
+    )
+    if secret_actions_requested:
         if user["role"] != ROLE_ADMIN:
-            return _err(403, "Only the Primary Admin can configure or clear the live GEMINI_API_KEY.")
-        if body.get("clear_gemini_key"):
-            updates["gemini_api_key"] = ""
-        else:
-            raw_gem = str(body.get("gemini_api_key") or "").strip()
-            if raw_gem:
-                updates["gemini_api_key"] = raw_gem
-                if "ai_provider" not in updates:
-                    updates["ai_provider"] = "gemini"
+            return _err(403, "Only the Primary Admin can configure or clear AI provider API keys.")
+        for prov in ("gemini", "groq", "openrouter"):
+            field = f"{prov}_api_key"
+            if body.get(f"clear_{prov}_key"):
+                updates[field] = ""
+            elif field in body:
+                raw_k = str(body.get(field) or "").strip()
+                if raw_k:
+                    updates[field] = raw_k
+                    if "ai_provider" not in updates:
+                        updates["ai_provider"] = prov
 
     if not updates:
         return _err(400, "No valid settings provided.")
@@ -469,7 +480,7 @@ def handle_admin_update_settings(user: Dict[str, Any], body: Dict[str, Any]) -> 
                 """,
                 (k, v, user["id"], now),
             )
-        safe_log = {k: (mask_api_key(v) if k == "gemini_api_key" else v) for k, v in updates.items()}
+        safe_log = {k: (mask_api_key(v) if k in _SECRET_SETTING_KEYS else v) for k, v in updates.items()}
         log_audit(
             conn,
             user,

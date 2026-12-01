@@ -249,8 +249,10 @@ DEFAULT_SETTINGS = {
     "community_auto_approve": "true",
     "allow_new_registrations": "true",
     "ai_provider": "builtin",
-    "ai_model": "gemini-2.0-flash",
+    "ai_model": "gemini-2.5-flash",
     "gemini_api_key": "",
+    "groq_api_key": "",
+    "openrouter_api_key": "",
     "announcement_banner": "",
     "max_upload_mb": "8",
 }
