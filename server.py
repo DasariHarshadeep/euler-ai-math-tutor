@@ -20,6 +20,7 @@ from app.routes_admin import (
     handle_admin_moderate_item,
     handle_admin_overview,
     handle_admin_reset_password,
+    handle_admin_test_ai_provider,
     handle_admin_toggle_verify_solution,
     handle_admin_update_role,
     handle_admin_update_settings,
@@ -263,6 +264,8 @@ class EulerRequestHandler(BaseHTTPRequestHandler):
             return handle_admin_audit_logs(user)
         if method == "PATCH" and path == "/api/admin/settings":
             return handle_admin_update_settings(user, body)
+        if method == "POST" and path == "/api/admin/ai/test":
+            return handle_admin_test_ai_provider(user, body)
 
         m = re.match(r"^/api/admin/users/(\d+)/role$", path)
         if m and method == "PATCH":

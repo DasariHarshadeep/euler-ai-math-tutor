@@ -7,7 +7,7 @@ from typing import Any, Dict, Tuple
 from app.db import db_session, get_settings, log_audit, utc_now
 from app.pdf_parser import parse_pdf_worksheet
 from app.routes_tutor import create_solved_thread, handle_get_thread
-from app.tutor_ai import get_effective_gemini_key
+from app.tutor_ai import get_effective_gemini_key, get_provider_model
 
 MAX_PDF_BYTES = 12 * 1024 * 1024  # 12 MB
 
@@ -60,7 +60,7 @@ def handle_pdf_upload(user: Dict[str, Any], body: Dict[str, Any]) -> Tuple[int, 
     with db_session() as conn:
         settings = get_settings(conn)
     gemini_key = get_effective_gemini_key(settings)
-    model = settings.get("ai_model", "gemini-2.0-flash")
+    model = get_provider_model("gemini", settings)
 
     questions, source = parse_pdf_worksheet(pdf_bytes, gemini_api_key=gemini_key, gemini_model=model)
     if not questions:

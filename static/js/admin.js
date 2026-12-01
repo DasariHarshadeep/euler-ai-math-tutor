@@ -35,6 +35,7 @@ async function refreshAdminTab(currentUser, onSettingsUpdated) {
     if (activeAdminTab === "overview") renderOverview(overview);
     else if (activeAdminTab === "users") await renderUsersTab(currentUser);
     else if (activeAdminTab === "moderation") await renderModerationTab();
+    else if (activeAdminTab === "ai-engine") renderAiEngineTab(overview.settings, currentUser, onSettingsUpdated);
     else if (activeAdminTab === "settings") renderSettingsTab(overview.settings, currentUser, onSettingsUpdated);
     else if (activeAdminTab === "logs") await renderLogsTab();
   } catch (err) {
@@ -351,6 +352,221 @@ async function renderModerationTab(filterStatus = "all") {
         const out = await apiRequest(`/api/admin/moderation/${btn.dataset.modDelete}`, { method: "DELETE" });
         showToast(out.message, "success");
         await renderModerationTab(filterStatus);
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+  });
+}
+
+function renderAiEngineTab(settings, currentUser, onSettingsUpdated) {
+  const el = document.getElementById("admin-tab-ai-engine");
+  const isPrimaryAdmin = currentUser?.role === "admin";
+  const catalog = settings.provider_catalog || {};
+  const failoverOrder = (settings.active_failover_order || ["builtin"])
+    .map((p) => (p === "builtin" ? "Built-in Symbolic Fallback" : p.toUpperCase()))
+    .join("  →  ");
+
+  if (!isPrimaryAdmin) {
+    el.innerHTML = `
+      <div class="settings-card">
+        <h3 style="margin:0 0 0.5rem;">🤖 Multi-Provider Free AI Engine (Read-Only for Sub-Admins)</h3>
+        <p class="muted small">Only the <strong>Primary Admin</strong> can paste, edit, or test free AI provider API keys.</p>
+        <div class="setting-row">
+          <div><strong>Active Routing Mode</strong></div>
+          <span class="pill pill-accent">${escapeHtml((settings.ai_provider || "auto").toUpperCase())}</span>
+        </div>
+        <div class="setting-row">
+          <div><strong>Live Failover Chain</strong></div>
+          <span class="small"><code>${escapeHtml(failoverOrder)}</code></span>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  const providers = [
+    {
+      id: "gemini",
+      icon: "✨",
+      title: "1. Google Gemini API (100% Free Tier)",
+      url: "https://aistudio.google.com/apikey",
+      placeholder: "Paste AIzaSy... Gemini key",
+      desc: "Deep Zero-Prior-Knowledge tutoring, follow-up chat, reading uploaded PDF worksheets, and Photo/Canvas OCR.",
+      models: catalog.gemini?.models || ["gemini-2.5-flash", "gemini-2.0-flash"],
+    },
+    {
+      id: "groq",
+      icon: "⚡",
+      title: "2. Groq Cloud API (100% Free & Ultra-Fast)",
+      url: "https://console.groq.com/keys",
+      placeholder: "Paste gsk_... Groq key",
+      desc: "Sub-second math reasoning, step-by-step explanations, and conversational follow-ups.",
+      models: catalog.groq?.models || ["llama-3.3-70b-versatile", "deepseek-r1-distill-llama-70b"],
+    },
+    {
+      id: "openrouter",
+      icon: "🌐",
+      title: "3. OpenRouter API (100% Free Models Collection)",
+      url: "https://openrouter.ai/settings/keys",
+      placeholder: "Paste sk-or-... OpenRouter key",
+      desc: "Specialized DeepSeek R1 & Qwen Math 72B reasoning at $0 cost.",
+      models: catalog.openrouter?.models || [
+        "deepseek/deepseek-r1:free",
+        "qwen/qwen-2.5-math-72b-instruct:free",
+        "google/gemini-2.0-flash-exp:free",
+      ],
+    },
+  ];
+
+  el.innerHTML = `
+    <div class="settings-card" style="max-width:860px;margin-bottom:1.1rem;">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:1rem;flex-wrap:wrap;">
+        <div>
+          <h3 style="margin:0 0 0.3rem;">🤖 Smart Auto-Routing &amp; Automatic Failover</h3>
+          <p class="small muted" style="margin:0;">
+            Configure 1, 2, or all 3 free AI providers below (or set <code>GEMINI_API_KEY</code>, <code>GROQ_API_KEY</code>, <code>OPENROUTER_API_KEY</code> in Render.com).
+            If a provider hits a rate limit, EulerAI automatically fails over to the next free provider or falls back to the built-in Python symbolic engine.
+          </p>
+        </div>
+        <div style="min-width:250px;">
+          <label class="field-label" for="ai-routing-mode">Primary AI Tutor Mode</label>
+          <select id="ai-routing-mode" class="input">
+            <option value="auto" ${settings.ai_provider === "auto" ? "selected" : ""}>🔀 Auto-Rotate / Best Available</option>
+            <option value="gemini" ${settings.ai_provider === "gemini" ? "selected" : ""}>✨ Google Gemini Primary (Failover enabled)</option>
+            <option value="groq" ${settings.ai_provider === "groq" ? "selected" : ""}>⚡ Groq Cloud Primary (Failover enabled)</option>
+            <option value="openrouter" ${settings.ai_provider === "openrouter" ? "selected" : ""}>🌐 OpenRouter Primary (Failover enabled)</option>
+            <option value="builtin" ${settings.ai_provider === "builtin" ? "selected" : ""}>🧮 Built-in Symbolic Engine Only</option>
+          </select>
+        </div>
+      </div>
+      <div style="margin-top:0.85rem;padding:0.6rem 0.85rem;border-radius:10px;background:var(--bg-subtle);display:flex;align-items:center;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;">
+        <span class="small"><strong>Active Failover Order:</strong> <code>${escapeHtml(failoverOrder)}</code></span>
+        <button type="button" id="btn-save-routing-mode" class="btn btn-primary btn-sm">Save Routing Mode</button>
+      </div>
+    </div>
+
+    <div style="display:grid;gap:1rem;max-width:860px;">
+      ${providers
+        .map((p) => {
+          const isCfg = Boolean(settings[`${p.id}_api_key_configured`]);
+          const masked = settings[`${p.id}_api_key_masked`] || "";
+          const src = settings[`${p.id}_api_key_source`] || "none";
+          const curModel = settings[`${p.id}_model`] || p.models[0];
+          return `
+            <div class="settings-card" style="max-width:none;">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.75rem;flex-wrap:wrap;margin-bottom:0.7rem;">
+                <div>
+                  <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+                    <strong style="font-size:1rem;">${p.icon} ${escapeHtml(p.title)}</strong>
+                    ${
+                      isCfg
+                        ? `<span class="pill pill-emerald">✓ Active (${escapeHtml(masked)} · ${escapeHtml(src)})</span>`
+                        : `<span class="pill">Not configured</span>`
+                    }
+                  </div>
+                  <p class="small muted" style="margin:0.3rem 0 0;">${escapeHtml(p.desc)}</p>
+                </div>
+                <a href="${p.url}" target="_blank" rel="noopener" class="btn btn-outline btn-sm" style="text-decoration:none;">
+                  Get Free Key ↗
+                </a>
+              </div>
+
+              <div class="two-col" style="margin-bottom:0.65rem;">
+                <div>
+                  <label class="field-label">API Key (${escapeHtml(p.id.toUpperCase())}_API_KEY)</label>
+                  <input id="ai-key-${p.id}" type="password" class="input input-sm" placeholder="${isCfg ? "Paste new key to replace..." : p.placeholder}" autocomplete="off" />
+                </div>
+                <div>
+                  <label class="field-label">Free Model</label>
+                  <select id="ai-model-${p.id}" class="input input-sm">
+                    ${p.models.map((m) => `<option value="${escapeHtml(m)}" ${m === curModel ? "selected" : ""}>${escapeHtml(m)}</option>`).join("")}
+                  </select>
+                </div>
+              </div>
+
+              <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+                <button type="button" class="btn btn-primary btn-sm" data-ai-save="${p.id}">💾 Save Key &amp; Model</button>
+                <button type="button" class="btn btn-outline btn-sm" data-ai-test="${p.id}">⚡ Test Connection</button>
+                ${isCfg ? `<button type="button" class="btn btn-danger btn-sm" data-ai-clear="${p.id}">Clear Key</button>` : ""}
+                <span id="ai-test-result-${p.id}" class="small" style="margin-left:0.4rem;"></span>
+              </div>
+            </div>
+          `;
+        })
+        .join("")}
+    </div>
+  `;
+
+  document.getElementById("btn-save-routing-mode")?.addEventListener("click", async () => {
+    const ai_provider = document.getElementById("ai-routing-mode").value;
+    try {
+      const res = await apiRequest("/api/admin/settings", { method: "PATCH", body: { ai_provider } });
+      showToast(`AI routing updated to ${ai_provider.toUpperCase()}`, "success");
+      renderAiEngineTab(res.settings, currentUser, onSettingsUpdated);
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+
+  el.querySelectorAll("[data-ai-save]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const prov = btn.dataset.aiSave;
+      const keyVal = document.getElementById(`ai-key-${prov}`)?.value.trim() || "";
+      const mdlVal = document.getElementById(`ai-model-${prov}`)?.value.trim() || "";
+      const payload = { [`${prov}_model`]: mdlVal };
+      if (keyVal) payload[`${prov}_api_key`] = keyVal;
+      try {
+        const res = await apiRequest("/api/admin/settings", { method: "PATCH", body: payload });
+        showToast(`${prov.toUpperCase()} configuration saved live!`, "success");
+        renderAiEngineTab(res.settings, currentUser, onSettingsUpdated);
+        if (onSettingsUpdated) onSettingsUpdated(res.settings);
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+  });
+
+  el.querySelectorAll("[data-ai-test]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const prov = btn.dataset.aiTest;
+      const outEl = document.getElementById(`ai-test-result-${prov}`);
+      const keyVal = document.getElementById(`ai-key-${prov}`)?.value.trim() || "";
+      const mdlVal = document.getElementById(`ai-model-${prov}`)?.value.trim() || "";
+      btn.disabled = true;
+      btn.textContent = "Testing...";
+      outEl.textContent = "Probing live endpoint...";
+      outEl.style.color = "var(--text-muted)";
+      try {
+        const res = await apiRequest("/api/admin/ai/test", {
+          method: "POST",
+          body: { provider: prov, api_key: keyVal, model: mdlVal },
+        });
+        outEl.textContent = `✓ ${res.message}`;
+        outEl.style.color = "var(--emerald)";
+        showToast(res.message, "success");
+      } catch (err) {
+        outEl.textContent = `✕ ${err.message}`;
+        outEl.style.color = "var(--rose)";
+        showToast(err.message, "error", 4500);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "⚡ Test Connection";
+      }
+    });
+  });
+
+  el.querySelectorAll("[data-ai-clear]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const prov = btn.dataset.aiClear;
+      if (!confirm(`Clear the stored ${prov.toUpperCase()} API key?`)) return;
+      try {
+        const res = await apiRequest("/api/admin/settings", {
+          method: "PATCH",
+          body: { [`clear_${prov}_key`]: true },
+        });
+        showToast(`${prov.toUpperCase()} key removed.`, "success");
+        renderAiEngineTab(res.settings, currentUser, onSettingsUpdated);
       } catch (err) {
         showToast(err.message, "error");
       }

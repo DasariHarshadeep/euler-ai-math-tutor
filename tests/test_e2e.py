@@ -459,6 +459,66 @@ class EulerAIE2ETests(unittest.TestCase):
         self.assertFalse(cres["settings"]["groq_api_key_configured"])
         self.assertFalse(cres["settings"]["openrouter_api_key_configured"])
 
+    def test_09_multi_provider_auto_routing_failover_and_test_endpoint(self):
+        from unittest.mock import patch
+        from app.tutor_ai import build_failover_chain, solve_with_full_pedagogy
+
+        # 1. Verify smart failover ordering for explicit primary vs auto-rotate
+        s_all = {
+            "ai_provider": "groq",
+            "gemini_api_key": "AIzaSyTest1111111111",
+            "groq_api_key": "gsk_Test2222222222",
+            "openrouter_api_key": "sk-or-Test3333333333",
+            "gemini_model": "gemini-2.5-flash",
+            "groq_model": "deepseek-r1-distill-llama-70b",
+            "openrouter_model": "qwen/qwen-2.5-math-72b-instruct:free",
+        }
+        chain_groq = build_failover_chain(s_all, advance_rotation=False)
+        self.assertEqual([p for p, _, _ in chain_groq], ["groq", "gemini", "openrouter"])
+        self.assertEqual(chain_groq[0][2], "deepseek-r1-distill-llama-70b")
+        self.assertEqual(chain_groq[2][2], "qwen/qwen-2.5-math-72b-instruct:free")
+
+        # Auto-rotate shifts starting provider cleanly across requests
+        s_auto = {**s_all, "ai_provider": "auto"}
+        c1 = [p for p, _, _ in build_failover_chain(s_auto, advance_rotation=True)]
+        c2 = [p for p, _, _ in build_failover_chain(s_auto, advance_rotation=True)]
+        self.assertEqual(len(c1), 3)
+        self.assertNotEqual(c1[0], c2[0])
+
+        # 2. Simulate Groq 429 rate-limit -> automatic failover to Gemini + auto graph from AI graph_expression!
+        fake_ai_json = (
+            '{"topic":"Calculus","difficulty":"Intermediate","summary":"Parabola vertex analysis.",'
+            '"final_answer_latex":"x = 2","graph_expression":"y = x^2 - 4x + 4",'
+            '"concept_brief":{"concept_name":"Vertex Form","plain_english":"Test","why_it_applies":"Test","governing_formula":"y=(x-2)^2","symbols_legend":[{"symbol":"x","meaning":"input"}]},'
+            '"steps":[{"title":"Factor","tool_used":"Perfect Square","explanation":"Rewrite as (x-2)^2","why_detail":"Reveals vertex at x=2","latex":"(x-2)^2 = 0"}],'
+            '"exam_steps":[{"label":"Step 1","text":"Factor","latex":"(x-2)^2=0"}],'
+            '"hints":[{"level":"Hint 1","text":"Notice perfect square"}]}'
+        )
+
+        def _mock_invoke(provider, api_key, model, prompt, temperature=0.25, timeout=20):
+            if provider == "groq":
+                return None, "HTTP 429: Rate limit exceeded"
+            if provider == "gemini":
+                return fake_ai_json, None
+            return None, "unexpected"
+
+        with patch("app.tutor_ai._invoke_provider", side_effect=_mock_invoke):
+            solved = solve_with_full_pedagogy("Explain the vertex of a ball trajectory", s_all)
+            self.assertEqual(solved["pedagogy"]["provider"], "gemini")
+            self.assertIn("Auto-Failover", solved["pedagogy"]["ai_engine"])
+            self.assertIsNotNone(solved["graph"], "AI graph_expression should auto-render interactive graph")
+            self.assertEqual(solved["graph"]["dimension"], "2d")
+
+        # 3. Verify POST /api/admin/ai/test RBAC (Primary Admin ONLY!)
+        _, admin_l = self.req("POST", "/api/auth/login", {"username": "admin", "password": "Admin@1234!"})
+        _, sub_l = self.req("POST", "/api/auth/login", {"username": "maya_mod", "password": "SubAdmin@123!"})
+        st_sub, _ = self.req("POST", "/api/admin/ai/test", {"provider": "gemini"}, sub_l["token"])
+        self.assertEqual(st_sub, 403)
+
+        st_adm, res_adm = self.req("POST", "/api/admin/ai/test", {"provider": "groq"}, admin_l["token"])
+        self.assertEqual(st_adm, 400)  # No Groq key configured -> clear diagnostic error
+        self.assertIn("No API key configured", res_adm["error"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

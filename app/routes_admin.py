@@ -13,7 +13,14 @@ from app.config import (
 )
 from app.db import db_session, get_settings, log_audit, serialize_user, utc_now
 from app.security import hash_password, validate_password_strength
-from app.tutor_ai import get_effective_provider_key, mask_api_key
+from app.tutor_ai import (
+    PROVIDER_META,
+    build_failover_chain,
+    get_effective_provider_key,
+    get_provider_model,
+    mask_api_key,
+    test_ai_provider_connection,
+)
 
 
 _SECRET_SETTING_KEYS = ("gemini_api_key", "groq_api_key", "openrouter_api_key")
@@ -27,6 +34,20 @@ def _sanitize_settings_for_admin(settings: Dict[str, str]) -> Dict[str, Any]:
         out[f"{prov}_api_key_configured"] = bool(eff)
         out[f"{prov}_api_key_masked"] = mask_api_key(eff) if eff else ""
         out[f"{prov}_api_key_source"] = "admin_console" if (settings.get(db_field) or "").strip() else ("env_var" if eff else "none")
+        out[f"{prov}_model"] = get_provider_model(prov, settings)
+    chain = build_failover_chain(settings, advance_rotation=False)
+    out["active_failover_order"] = [p for p, _, _ in chain] + ["builtin"]
+    out["provider_catalog"] = {
+        k: {
+            "name": v["name"],
+            "key_url": v["key_url"],
+            "env_var": v["env_var"],
+            "models": v["models"],
+            "default_model": v["default_model"],
+            "capabilities": v["capabilities"],
+        }
+        for k, v in PROVIDER_META.items()
+    }
     return out
 
 
@@ -442,6 +463,9 @@ def handle_admin_update_settings(user: Dict[str, Any], body: Dict[str, Any]) -> 
         "allow_new_registrations",
         "ai_provider",
         "ai_model",
+        "gemini_model",
+        "groq_model",
+        "openrouter_model",
         "announcement_banner",
         "max_upload_mb",
     }
@@ -464,7 +488,7 @@ def handle_admin_update_settings(user: Dict[str, Any], body: Dict[str, Any]) -> 
                 if raw_k:
                     updates[field] = raw_k
                     if "ai_provider" not in updates:
-                        updates["ai_provider"] = prov
+                        updates["ai_provider"] = "auto"
 
     if not updates:
         return _err(400, "No valid settings provided.")
@@ -492,6 +516,31 @@ def handle_admin_update_settings(user: Dict[str, Any], body: Dict[str, Any]) -> 
         new_settings = get_settings(conn)
 
     return 200, {"ok": True, "message": "Application settings saved (live without restart).", "settings": _sanitize_settings_for_admin(new_settings)}
+
+
+def handle_admin_test_ai_provider(user: Dict[str, Any], body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    """POST /api/admin/ai/test — Primary Admin live connection probe for Gemini, Groq, or OpenRouter."""
+    ok, err = _require_primary_admin(user)
+    if not ok:
+        return err
+
+    provider = (body.get("provider") or "").strip().lower()
+    override_key = (body.get("api_key") or "").strip()
+    override_model = (body.get("model") or "").strip()
+    with db_session() as conn:
+        settings = get_settings(conn)
+
+    res = test_ai_provider_connection(provider, settings=settings, override_key=override_key, override_model=override_model)
+    with db_session() as conn:
+        log_audit(
+            conn,
+            user,
+            "admin.test_ai_provider",
+            "ai_provider",
+            provider,
+            f"Tested {provider} ({res.get('model','')}): {'SUCCESS' if res.get('ok') else 'FAILED'}",
+        )
+    return (200 if res.get("ok") else 400), res
 
 
 def handle_admin_audit_logs(user: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
