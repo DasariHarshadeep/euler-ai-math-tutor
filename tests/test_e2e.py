@@ -307,6 +307,136 @@ class EulerAIE2ETests(unittest.TestCase):
         st, _ = self.req("POST", "/api/v1/external/solve", {"problem": "2+2"}, extra_headers={"X-API-Key": raw_key})
         self.assertEqual(st, 401)
 
+    def test_06_pdf_upload_and_strict_one_by_one_solver(self):
+        import base64
+        import zlib
+
+        _, stu_l = self.req("POST", "/api/auth/login", {"username": "alex_math", "password": "Student@123!"})
+        tok = stu_l["token"]
+
+        # Build a genuine compressed binary PDF with 3 distinct math questions
+        content_stream = (
+            b"BT /F1 12 Tf "
+            b"(Math Midterm Worksheet) Tj T* "
+            b"(1. Solve x^2 - 5x + 6 = 0) Tj T* "
+            b"(2. Find d/dx (x^3 - 3x)) Tj T* "
+            b"(3. Plot z = sin(x)*cos(y)) Tj ET"
+        )
+        compressed = zlib.compress(content_stream)
+        pdf_bytes = (
+            b"%PDF-1.4\n"
+            b"1 0 obj << /Type /Catalog >> endobj\n"
+            b"2 0 obj << /Filter /FlateDecode /Length " + str(len(compressed)).encode() + b" >>\n"
+            b"stream\n" + compressed + b"\nendstream\nendobj\n%%EOF"
+        )
+        pdf_b64 = "data:application/pdf;base64," + base64.b64encode(pdf_bytes).decode("ascii")
+
+        st, up = self.req("POST", "/api/pdf/upload", {"filename": "midterm_exam.pdf", "pdf_data": pdf_b64}, tok)
+        self.assertEqual(st, 201, up)
+        sess = up["session"]
+        self.assertEqual(sess["total_questions"], 3)
+        self.assertEqual(sess["current_number"], 1)
+        # Strict one-by-one: ONLY Question 1 (index 0) should be solved initially!
+        self.assertEqual(sess["solved_indices"], [0])
+        self.assertIn("x^2 - 5x + 6 = 0", up["thread"]["original_problem"])
+
+        # Typing "next" in follow-up chat triggers PDF navigation
+        st, fu_next = self.req("POST", f"/api/tutor/threads/{up['thread']['id']}/messages", {"message": "next"}, tok)
+        self.assertEqual(st, 200, fu_next)
+        self.assertEqual(fu_next["pdf_nav_action"], "next")
+
+        # Navigate to Question 2
+        st, q2 = self.req("POST", f"/api/pdf/sessions/{sess['id']}/navigate", {"action": "next"}, tok)
+        self.assertEqual(st, 200, q2)
+        self.assertEqual(q2["session"]["current_number"], 2)
+        self.assertEqual(q2["session"]["solved_indices"], [0, 1])
+        self.assertIn("d/dx", q2["thread"]["original_problem"])
+
+        # Navigate back to Question 1 -> preserves original thread ID
+        st, q1_again = self.req("POST", f"/api/pdf/sessions/{sess['id']}/navigate", {"action": "prev"}, tok)
+        self.assertEqual(st, 200, q1_again)
+        self.assertEqual(q1_again["thread"]["id"], up["thread"]["id"])
+
+    def test_07_zero_prior_knowledge_pedagogy_sliders_practice_and_scan(self):
+        import base64
+
+        _, stu_l = self.req("POST", "/api/auth/login", {"username": "alex_math", "password": "Student@123!"})
+        tok = stu_l["token"]
+
+        # Check 3 modes + concept primer + interactive sliders on 2D, 3D, Complex
+        for expr, expected_dim in [
+            ("x^2 - 5x + 6 = 0", "2d"),
+            ("z = sin(x)*cos(y)", "3d"),
+            ("x^2 + 2x + 5 = 0", "complex"),
+        ]:
+            st, res = self.req("POST", "/api/tutor/solve", {"problem": expr}, tok)
+            self.assertEqual(st, 201, res)
+            asst = res["messages"][1]
+            ped = asst["pedagogy"]
+            self.assertTrue(ped["concept_brief"]["concept_name"])
+            self.assertTrue(ped["concept_brief"]["plain_english"])
+            self.assertTrue(ped["concept_brief"]["symbols_legend"])
+            self.assertGreaterEqual(len(ped["exam_steps"]), 3)
+            self.assertGreaterEqual(len(ped["hints"]), 3)
+            self.assertEqual(asst["graph"]["dimension"], expected_dim)
+            self.assertGreaterEqual(len(asst["graph"]["sliders"]["controls"]), 2)
+
+        # Generate 3 Similar Practice Problems
+        tid = res["thread"]["id"]
+        st, prac = self.req("POST", f"/api/tutor/threads/{tid}/practice", {}, tok)
+        self.assertEqual(st, 200, prac)
+        self.assertEqual(len(prac["practice_problems"]), 3)
+        self.assertTrue(prac["practice_problems"][0]["answer_latex"])
+
+        # Snap-to-Solve Scan endpoint (SVG diagram extraction & PNG canvas fallback)
+        svg_sample = b'<svg xmlns="http://www.w3.org/2000/svg"><text>Problem: d/dx (x^3 - 3x)</text></svg>'
+        svg_url = "data:image/svg+xml;base64," + base64.b64encode(svg_sample).decode("ascii")
+        st, sc1 = self.req("POST", "/api/tutor/scan", {"image_data": svg_url, "source_kind": "photo"}, tok)
+        self.assertEqual(st, 200, sc1)
+        self.assertIn("d/dx", sc1["extracted_math"])
+
+        st, sc2 = self.req("POST", "/api/tutor/scan", {"image_data": TINY_PNG_B64, "source_kind": "handwriting_canvas"}, tok)
+        self.assertEqual(st, 200, sc2)
+        self.assertTrue(sc2["ok"])
+
+    def test_08_admin_verified_solution_badge_and_live_gemini_key(self):
+        _, admin_l = self.req("POST", "/api/auth/login", {"username": "admin", "password": "Admin@1234!"})
+        admin_tok = admin_l["token"]
+        _, sub_l = self.req("POST", "/api/auth/login", {"username": "maya_mod", "password": "SubAdmin@123!"})
+        sub_tok = sub_l["token"]
+        _, stu_l = self.req("POST", "/api/auth/login", {"username": "alex_math", "password": "Student@123!"})
+        stu_tok = stu_l["token"]
+
+        # Get first community solution ID
+        st, comm = self.req("GET", "/api/community/solutions", token=stu_tok)
+        self.assertEqual(st, 200)
+        sid = comm["solutions"][0]["id"]
+
+        # Student CANNOT verify solutions
+        st, _ = self.req("PATCH", f"/api/admin/moderation/{sid}/verify", {"verified": True}, stu_tok)
+        self.assertEqual(st, 403)
+
+        # Sub-Admin CAN verify solutions
+        st, vres = self.req("PATCH", f"/api/admin/moderation/{sid}/verify", {"verified": True}, sub_tok)
+        self.assertEqual(st, 200, vres)
+        self.assertTrue(vres["is_verified_solution"])
+
+        # Sub-Admin CANNOT edit live GEMINI_API_KEY (Primary Admin only!)
+        st, _ = self.req("PATCH", "/api/admin/settings", {"gemini_api_key": "AIzaSyFakeTestKey123456"}, sub_tok)
+        self.assertEqual(st, 403)
+
+        # Primary Admin CAN update live GEMINI_API_KEY without restart & key is masked in response
+        st, sres = self.req("PATCH", "/api/admin/settings", {"gemini_api_key": "AIzaSyTestLiveKey987654"}, admin_tok)
+        self.assertEqual(st, 200, sres)
+        self.assertTrue(sres["settings"]["gemini_api_key_configured"])
+        self.assertNotIn("gemini_api_key", sres["settings"])
+        self.assertIn("7654", sres["settings"]["gemini_api_key_masked"])
+
+        # Clean up key back to builtin mode
+        st, cres = self.req("PATCH", "/api/admin/settings", {"clear_gemini_key": True, "ai_provider": "builtin"}, admin_tok)
+        self.assertEqual(st, 200, cres)
+        self.assertFalse(cres["settings"]["gemini_api_key_configured"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

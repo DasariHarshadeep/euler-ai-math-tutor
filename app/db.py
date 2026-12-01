@@ -150,10 +150,25 @@ CREATE TABLE IF NOT EXISTS thread_messages (
     latex TEXT DEFAULT '',
     steps_json TEXT DEFAULT '[]',
     graph_json TEXT DEFAULT 'null',
+    pedagogy_json TEXT DEFAULT '{{}}',
     created_at TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_messages_thread ON thread_messages(thread_id, id ASC);
+
+-- Guided One-by-One PDF Worksheet / Exam Sessions
+CREATE TABLE IF NOT EXISTS pdf_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    filename TEXT NOT NULL,
+    questions_json TEXT NOT NULL,
+    current_index INTEGER NOT NULL DEFAULT 0,
+    solved_threads_json TEXT NOT NULL DEFAULT '{{}}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pdf_sessions_user ON pdf_sessions(user_id, updated_at DESC);
 
 -- Community-contributed solution images ("+" Add Picture feature)
 CREATE TABLE IF NOT EXISTS community_solutions (
@@ -171,6 +186,9 @@ CREATE TABLE IF NOT EXISTS community_solutions (
     moderation_note TEXT DEFAULT '',
     moderated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
     moderated_at TEXT,
+    is_verified_solution INTEGER NOT NULL DEFAULT 0,
+    verified_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    verified_at TEXT,
     upvotes INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
@@ -231,7 +249,8 @@ DEFAULT_SETTINGS = {
     "community_auto_approve": "true",
     "allow_new_registrations": "true",
     "ai_provider": "builtin",
-    "ai_model": "euler-symbolic-v2",
+    "ai_model": "gemini-2.0-flash",
+    "gemini_api_key": "",
     "announcement_banner": "",
     "max_upload_mb": "8",
 }
@@ -300,10 +319,26 @@ def log_audit(
     )
 
 
+def _run_migrations(conn: sqlite3.Connection) -> None:
+    """Apply safe idempotent schema migrations for existing SQLite databases."""
+    msg_cols = {r["name"] for r in conn.execute("PRAGMA table_info(thread_messages)").fetchall()}
+    if "pedagogy_json" not in msg_cols:
+        conn.execute("ALTER TABLE thread_messages ADD COLUMN pedagogy_json TEXT DEFAULT '{}'")
+
+    cs_cols = {r["name"] for r in conn.execute("PRAGMA table_info(community_solutions)").fetchall()}
+    if "is_verified_solution" not in cs_cols:
+        conn.execute("ALTER TABLE community_solutions ADD COLUMN is_verified_solution INTEGER NOT NULL DEFAULT 0")
+    if "verified_by" not in cs_cols:
+        conn.execute("ALTER TABLE community_solutions ADD COLUMN verified_by INTEGER REFERENCES users(id) ON DELETE SET NULL")
+    if "verified_at" not in cs_cols:
+        conn.execute("ALTER TABLE community_solutions ADD COLUMN verified_at TEXT")
+
+
 def init_db(db_path: Optional[Path] = None) -> None:
     """Initialize schema, RBAC triggers, default settings, and initial accounts/community examples."""
     with db_session(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
+        _run_migrations(conn)
         now = utc_now()
 
         for k, v in DEFAULT_SETTINGS.items():

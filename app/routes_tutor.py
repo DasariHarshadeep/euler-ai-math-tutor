@@ -1,10 +1,12 @@
-"""Math Solver, Conversational AI Tutor Threads, and Community Matching API routes."""
+"""Math Solver, Conversational AI Tutor Threads, Snap-to-Solve Scan & Practice Quiz API routes."""
 import json
+import re
 from typing import Any, Dict, List, Tuple
 
 from app.db import db_session, get_settings, utc_now
-from app.math_engine import normalize_problem_key, solve_math_problem
-from app.tutor_ai import generate_followup_reply
+from app.math_engine import normalize_problem_key
+from app.pedagogy import generate_three_practice_problems
+from app.tutor_ai import generate_followup_reply, scan_math_image, solve_with_full_pedagogy
 
 
 def _err(status: int, message: str) -> Tuple[int, Dict[str, Any]]:
@@ -15,10 +17,10 @@ def fetch_matching_community_solutions(
     conn, normalized_key: str, topic: str, current_user_id: int, limit: int = 12
 ) -> List[Dict[str, Any]]:
     """Find community-contributed solution images matching the same or closely related math problem."""
-    # 1. Exact canonical key match first, then substring/related matches in same topic
     rows = conn.execute(
         """
         SELECT cs.*, u.username AS author_username, u.display_name AS author_display_name, u.role AS author_role,
+               v.username AS verified_by_username,
                EXISTS(SELECT 1 FROM community_upvotes cu WHERE cu.solution_id = cs.id AND cu.user_id = ?) AS user_upvoted,
                CASE
                    WHEN cs.normalized_key = ? THEN 100
@@ -28,6 +30,7 @@ def fetch_matching_community_solutions(
                END AS match_score
         FROM community_solutions cs
         JOIN users u ON u.id = cs.user_id
+        LEFT JOIN users v ON v.id = cs.verified_by
         WHERE (cs.moderation_status = 'approved' OR cs.user_id = ?)
           AND (
               cs.normalized_key = ?
@@ -35,7 +38,7 @@ def fetch_matching_community_solutions(
               OR (? != '' AND length(cs.normalized_key) >= 4 AND ? LIKE '%' || cs.normalized_key || '%')
               OR lower(cs.topic) = lower(?)
           )
-        ORDER BY match_score DESC, cs.upvotes DESC, cs.created_at DESC
+        ORDER BY match_score DESC, cs.is_verified_solution DESC, cs.upvotes DESC, cs.created_at DESC
         LIMIT ?
         """,
         (
@@ -65,6 +68,8 @@ def fetch_matching_community_solutions(
             "caption": r["caption"] or "",
             "image_url": f"/uploads/{r['image_filename']}",
             "moderation_status": r["moderation_status"],
+            "is_verified_solution": bool(r["is_verified_solution"]),
+            "verified_by_username": r["verified_by_username"] or "",
             "upvotes": r["upvotes"],
             "user_upvoted": bool(r["user_upvoted"]),
             "match_type": "exact" if r["match_score"] >= 100 else ("close" if r["match_score"] >= 60 else "topic"),
@@ -80,6 +85,7 @@ def fetch_matching_community_solutions(
 
 
 def _serialize_message(r) -> Dict[str, Any]:
+    pedagogy_raw = r["pedagogy_json"] if "pedagogy_json" in r.keys() else "{}"
     return {
         "id": r["id"],
         "thread_id": r["thread_id"],
@@ -88,28 +94,30 @@ def _serialize_message(r) -> Dict[str, Any]:
         "latex": r["latex"] or "",
         "steps": json.loads(r["steps_json"] or "[]"),
         "graph": json.loads(r["graph_json"] or "null"),
+        "pedagogy": json.loads(pedagogy_raw or "{}"),
         "created_at": r["created_at"],
     }
 
 
-def handle_solve(user: Dict[str, Any], body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
-    problem = (body.get("problem") or "").strip()
-    if not problem:
-        return _err(400, "Please enter a math problem or equation to solve.")
-    if len(problem) > 1500:
-        return _err(400, "Problem input is too long (max 1,500 characters).")
+def create_solved_thread(
+    user: Dict[str, Any],
+    problem: str,
+    title_prefix: str = "",
+) -> Dict[str, Any]:
+    """Solve a single math problem with full zero-prior-knowledge pedagogy and persist thread."""
+    with db_session() as conn:
+        settings = get_settings(conn)
 
-    try:
-        sol = solve_math_problem(problem)
-    except Exception as exc:
-        return _err(400, f"Could not solve expression: {exc}")
-
+    sol = solve_with_full_pedagogy(problem, settings)
     now = utc_now()
-    title = problem if len(problem) <= 72 else problem[:69] + "..."
+    base_title = f"{title_prefix}{problem}" if title_prefix else problem
+    title = base_title if len(base_title) <= 78 else base_title[:75] + "..."
     norm_key = sol.get("normalized_key") or normalize_problem_key(problem)
+    pedagogy = sol.get("pedagogy") or {}
     metadata = {
         "final_answer_latex": sol.get("final_answer_latex", ""),
         "steps": sol.get("steps", []),
+        "concept_brief": pedagogy.get("concept_brief", {}),
         "alt_method": sol.get("alt_method", ""),
         "has_graph": sol.get("graph") is not None,
         "graph_dimension": sol["graph"]["dimension"] if sol.get("graph") else None,
@@ -139,15 +147,15 @@ def handle_solve(user: Dict[str, Any], body: Dict[str, Any]) -> Tuple[int, Dict[
 
         conn.execute(
             """
-            INSERT INTO thread_messages (thread_id, sender, content, latex, steps_json, graph_json, created_at)
-            VALUES (?, 'user', ?, '', '[]', 'null', ?)
+            INSERT INTO thread_messages (thread_id, sender, content, latex, steps_json, graph_json, pedagogy_json, created_at)
+            VALUES (?, 'user', ?, '', '[]', 'null', '{}', ?)
             """,
             (thread_id, problem, now),
         )
         conn.execute(
             """
-            INSERT INTO thread_messages (thread_id, sender, content, latex, steps_json, graph_json, created_at)
-            VALUES (?, 'assistant', ?, ?, ?, ?, ?)
+            INSERT INTO thread_messages (thread_id, sender, content, latex, steps_json, graph_json, pedagogy_json, created_at)
+            VALUES (?, 'assistant', ?, ?, ?, ?, ?, ?)
             """,
             (
                 thread_id,
@@ -155,6 +163,7 @@ def handle_solve(user: Dict[str, Any], body: Dict[str, Any]) -> Tuple[int, Dict[
                 sol.get("final_answer_latex", ""),
                 json.dumps(sol.get("steps", [])),
                 json.dumps(sol.get("graph")),
+                json.dumps(pedagogy),
                 now,
             ),
         )
@@ -165,8 +174,7 @@ def handle_solve(user: Dict[str, Any], body: Dict[str, Any]) -> Tuple[int, Dict[
         ).fetchall()
         community = fetch_matching_community_solutions(conn, norm_key, thread_row["topic"], user["id"])
 
-    return 201, {
-        "ok": True,
+    return {
         "thread": {
             "id": thread_row["id"],
             "title": thread_row["title"],
@@ -181,6 +189,21 @@ def handle_solve(user: Dict[str, Any], body: Dict[str, Any]) -> Tuple[int, Dict[
         "messages": [_serialize_message(m) for m in msg_rows],
         "community_solutions": community,
     }
+
+
+def handle_solve(user: Dict[str, Any], body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    problem = (body.get("problem") or "").strip()
+    if not problem:
+        return _err(400, "Please enter a math problem or equation to solve.")
+    if len(problem) > 1500:
+        return _err(400, "Problem input is too long (max 1,500 characters).")
+
+    try:
+        res = create_solved_thread(user, problem)
+    except Exception as exc:
+        return _err(400, f"Could not solve expression: {exc}")
+
+    return 201, {"ok": True, **res}
 
 
 def handle_list_threads(user: Dict[str, Any], query_params: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
@@ -247,6 +270,13 @@ def handle_followup_message(user: Dict[str, Any], thread_id: int, body: Dict[str
     if len(content) > 2000:
         return _err(400, "Follow-up message is too long (max 2,000 characters).")
 
+    # Detect PDF one-by-one chat navigation commands ("next", "next question", "prev", "previous")
+    low = content.lower().strip(" .!?")
+    if low in ("next", "next question", "go next", "next problem", "continue"):
+        return 200, {"ok": True, "pdf_nav_action": "next"}
+    if low in ("prev", "previous", "previous question", "go back", "previous problem"):
+        return 200, {"ok": True, "pdf_nav_action": "prev"}
+
     now = utc_now()
     with db_session() as conn:
         t = conn.execute("SELECT * FROM math_threads WHERE id = ?", (thread_id,)).fetchone()
@@ -263,8 +293,8 @@ def handle_followup_message(user: Dict[str, Any], thread_id: int, body: Dict[str
 
         cur_u = conn.execute(
             """
-            INSERT INTO thread_messages (thread_id, sender, content, latex, steps_json, graph_json, created_at)
-            VALUES (?, 'user', ?, '', '[]', 'null', ?)
+            INSERT INTO thread_messages (thread_id, sender, content, latex, steps_json, graph_json, pedagogy_json, created_at)
+            VALUES (?, 'user', ?, '', '[]', 'null', '{}', ?)
             """,
             (thread_id, content, now),
         )
@@ -274,8 +304,8 @@ def handle_followup_message(user: Dict[str, Any], thread_id: int, body: Dict[str
 
         cur_a = conn.execute(
             """
-            INSERT INTO thread_messages (thread_id, sender, content, latex, steps_json, graph_json, created_at)
-            VALUES (?, 'assistant', ?, ?, ?, ?, ?)
+            INSERT INTO thread_messages (thread_id, sender, content, latex, steps_json, graph_json, pedagogy_json, created_at)
+            VALUES (?, 'assistant', ?, ?, ?, ?, '{}', ?)
             """,
             (
                 thread_id,
@@ -297,6 +327,39 @@ def handle_followup_message(user: Dict[str, Any], thread_id: int, body: Dict[str
         "user_message": _serialize_message(u_row),
         "assistant_message": _serialize_message(a_row),
     }
+
+
+def handle_generate_practice(user: Dict[str, Any], thread_id: int) -> Tuple[int, Dict[str, Any]]:
+    """POST /api/tutor/threads/<id>/practice — Generate 3 verified similar practice problems."""
+    with db_session() as conn:
+        t = conn.execute("SELECT * FROM math_threads WHERE id = ?", (thread_id,)).fetchone()
+        if not t:
+            return _err(404, "Thread not found.")
+        if t["user_id"] != user["id"] and user["role"] not in ("admin", "sub_admin"):
+            return _err(403, "Forbidden.")
+
+    problems = generate_three_practice_problems(t["topic"], t["original_problem"])
+    return 200, {
+        "ok": True,
+        "topic": t["topic"],
+        "practice_problems": problems,
+    }
+
+
+def handle_scan_question(user: Dict[str, Any], body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    """POST /api/tutor/scan — Snap-to-Solve photo or handwriting canvas OCR extraction."""
+    image_data = (body.get("image_data") or "").strip()
+    source_kind = (body.get("source_kind") or "photo").strip()
+    if not image_data:
+        return _err(400, "Please capture/upload an image or draw an equation first.")
+
+    with db_session() as conn:
+        settings = get_settings(conn)
+
+    res = scan_math_image(image_data, source_kind=source_kind, settings=settings)
+    if not res.get("ok"):
+        return _err(400, res.get("error", "Could not read image."))
+    return 200, res
 
 
 def handle_delete_thread(user: Dict[str, Any], thread_id: int) -> Tuple[int, Dict[str, Any]]:

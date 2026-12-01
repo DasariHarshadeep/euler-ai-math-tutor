@@ -841,3 +841,262 @@ code {
   .msg-user { max-width: 100%; }
   .graph-canvas-host { height: 320px; }
 }
+
+
+/* ==========================================================================
+   V2 UPGRADES: PDF GUIDED MODE, 3 EXPLANATION MODES, CONCEPT PRIMER,
+   SLIDERS, SNAP-TO-SOLVE CANVAS, PRACTICE QUIZ, VERIFIED BADGE & VOICE
+   ========================================================================== */
+.solver-tools-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 0.6rem;
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--border);
+}
+.tool-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.38rem 0.72rem;
+  border-radius: 99px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.tool-chip:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.tool-pdf { border-color: rgba(79, 70, 229, 0.35); }
+.tool-scan { border-color: rgba(16, 185, 129, 0.38); }
+.voice-active {
+  background: var(--rose) !important;
+  color: #fff !important;
+  border-color: var(--rose) !important;
+  animation: pulseVoice 1.1s infinite;
+}
+@keyframes pulseVoice {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(225, 29, 72, 0.45); }
+  50% { box-shadow: 0 0 0 8px rgba(225, 29, 72, 0); }
+}
+
+/* PDF Guided One-by-One Banner */
+.pdf-banner {
+  background: var(--bg-elev);
+  border: 1.5px solid var(--accent);
+  border-radius: var(--radius);
+  padding: 0.9rem 1.05rem;
+  margin-bottom: 1.25rem;
+  box-shadow: var(--shadow-sm);
+}
+.pdf-banner-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+.pdf-meta { display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap; }
+.pdf-counter {
+  font-size: 0.82rem; font-weight: 800; color: var(--accent);
+  background: var(--accent-soft); padding: 0.18rem 0.6rem; border-radius: 99px;
+}
+.pdf-nav-btns { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; }
+.pdf-progress-track {
+  height: 7px; border-radius: 99px; background: var(--bg-subtle);
+  overflow: hidden; margin: 0.7rem 0 0.6rem;
+}
+.pdf-progress-fill {
+  height: 100%; background: linear-gradient(90deg, var(--accent), #10b981);
+  transition: width 0.25s ease;
+}
+.pdf-queue-pills { display: flex; gap: 0.35rem; flex-wrap: wrap; }
+.pdf-q-pill {
+  border: 1px solid var(--border); background: var(--bg); color: var(--text-muted);
+  border-radius: 8px; padding: 0.22rem 0.55rem; font-size: 0.76rem; font-weight: 700; cursor: pointer;
+}
+.pdf-q-pill.solved { border-color: rgba(5, 150, 105, 0.45); color: var(--emerald); }
+.pdf-q-pill.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+/* 3 Explanation Mode Tabs & Zero-Prior-Knowledge Concept Primer */
+.mode-tabs {
+  display: flex; gap: 0.35rem; flex-wrap: wrap;
+  margin: 0.85rem 0 0.9rem;
+  padding-bottom: 0.55rem;
+  border-bottom: 1px solid var(--border);
+}
+.mode-tab {
+  border: 1px solid var(--border); background: var(--bg); color: var(--text-muted);
+  border-radius: 99px; padding: 0.36rem 0.82rem; font-size: 0.82rem; font-weight: 700; cursor: pointer;
+}
+.mode-tab.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+.mode-pane { display: none; }
+.mode-pane.active { display: block; animation: fadeIn 0.18s ease; }
+
+.concept-primer {
+  background: linear-gradient(135deg, var(--accent-soft), var(--bg));
+  border: 1px solid rgba(79, 70, 229, 0.28);
+  border-radius: 12px;
+  padding: 0.95rem 1.05rem;
+  margin-bottom: 0.95rem;
+}
+.concept-primer-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;
+  margin-bottom: 0.45rem;
+}
+.concept-primer h4 { margin: 0; font-size: 0.96rem; color: var(--accent); }
+.concept-primer p { margin: 0.35rem 0; font-size: 0.88rem; line-height: 1.55; }
+.symbols-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.45rem;
+  margin-top: 0.65rem;
+}
+.symbol-item {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.45rem 0.65rem;
+  font-size: 0.81rem;
+  line-height: 1.4;
+}
+.symbol-key { font-family: var(--font-mono); font-weight: 800; color: var(--accent); margin-right: 0.35rem; }
+
+.step-tool-badge {
+  font-size: 0.7rem; font-weight: 700; padding: 0.12rem 0.5rem; border-radius: 99px;
+  background: var(--accent-soft); color: var(--accent); margin-left: auto;
+}
+.step-why {
+  margin: 0.35rem 0 0.5rem 2rem;
+  padding: 0.42rem 0.68rem;
+  border-left: 3px solid var(--emerald);
+  background: var(--emerald-soft);
+  border-radius: 0 7px 7px 0;
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+/* Exam Full-Marks Format */
+.exam-sheet {
+  border: 1px solid var(--border-strong);
+  border-radius: 11px;
+  background: var(--bg);
+  overflow: hidden;
+}
+.exam-row {
+  padding: 0.72rem 1rem;
+  border-bottom: 1px solid var(--border);
+}
+.exam-row:last-child { border-bottom: none; background: var(--emerald-soft); }
+.exam-label {
+  font-size: 0.74rem; font-weight: 800; text-transform: uppercase;
+  letter-spacing: 0.04em; color: var(--accent); margin-bottom: 0.25rem;
+}
+
+/* Hint-by-Hint Mode */
+.hints-stack { display: grid; gap: 0.6rem; }
+.hint-card {
+  border: 1px solid rgba(217, 119, 6, 0.35);
+  background: var(--amber-soft);
+  border-radius: 10px;
+  padding: 0.75rem 0.95rem;
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+.hint-card strong { display: block; color: var(--amber); margin-bottom: 0.22rem; font-size: 0.82rem; text-transform: uppercase; }
+.hints-controls { display: flex; gap: 0.55rem; flex-wrap: wrap; margin-top: 0.75rem; }
+
+/* Interactive Graph Parameter Sliders */
+.graph-sliders {
+  padding: 0.75rem 1rem;
+  border-top: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+.sliders-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
+  margin-bottom: 0.55rem; flex-wrap: wrap;
+}
+.sliders-title { font-size: 0.82rem; font-weight: 700; }
+.sliders-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 0.75rem;
+}
+.slider-item { display: flex; flex-direction: column; gap: 0.25rem; }
+.slider-label-row { display: flex; justify-content: space-between; font-size: 0.78rem; color: var(--text-muted); }
+.slider-val { color: var(--accent); font-family: var(--font-mono); }
+.param-slider { width: 100%; accent-color: var(--accent); cursor: pointer; }
+
+/* Solution Action Bar & Practice Quiz */
+.solution-action-bar {
+  display: flex; flex-wrap: wrap; gap: 0.55rem;
+  margin-top: 1rem;
+}
+.practice-panel {
+  margin-top: 0.9rem;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1rem 1.15rem;
+}
+.practice-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 0.8rem;
+  margin-top: 0.75rem;
+}
+.practice-card {
+  border: 1px solid var(--border);
+  background: var(--bg);
+  border-radius: 11px;
+  padding: 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.practice-problem { font-family: var(--font-mono); font-weight: 700; font-size: 0.92rem; }
+.practice-reveal {
+  background: var(--emerald-soft); border-radius: 8px; padding: 0.5rem 0.65rem; font-size: 0.83rem;
+}
+
+/* Verified Community Badge */
+.comm-verified-badge {
+  position: absolute; top: 8px; right: 8px;
+  font-size: 0.68rem; font-weight: 800;
+  padding: 0.2rem 0.55rem; border-radius: 99px;
+  background: #059669; color: #fff;
+  box-shadow: 0 2px 8px rgba(5, 150, 105, 0.4);
+}
+
+/* Snap-to-Solve Modal & Handwriting Canvas */
+.scan-modal-card { max-width: 640px; }
+.scan-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
+.scan-tab {
+  padding: 0.55rem; border-radius: var(--radius-sm);
+  border: 1px solid var(--border); background: var(--bg-subtle); color: var(--text-muted);
+  font-weight: 700; font-size: 0.84rem; cursor: pointer;
+}
+.scan-tab.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.scan-pane { display: none; }
+.scan-pane.active { display: grid; gap: 0.65rem; }
+.canvas-toolbar { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
+.scratchpad-wrap {
+  border: 1.5px solid var(--border-strong);
+  border-radius: 11px;
+  overflow: hidden;
+  background: #ffffff;
+}
+#math-scratchpad {
+  width: 100%;
+  height: 210px;
+  display: block;
+  touch-action: none;
+  cursor: crosshair;
+}
+.scan-result-box {
+  border-top: 1px solid var(--border);
+  padding-top: 0.75rem;
+}

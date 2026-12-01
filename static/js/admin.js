@@ -35,7 +35,7 @@ async function refreshAdminTab(currentUser, onSettingsUpdated) {
     if (activeAdminTab === "overview") renderOverview(overview);
     else if (activeAdminTab === "users") await renderUsersTab(currentUser);
     else if (activeAdminTab === "moderation") await renderModerationTab();
-    else if (activeAdminTab === "settings") renderSettingsTab(overview.settings, onSettingsUpdated);
+    else if (activeAdminTab === "settings") renderSettingsTab(overview.settings, currentUser, onSettingsUpdated);
     else if (activeAdminTab === "logs") await renderLogsTab();
   } catch (err) {
     showToast(err.message, "error");
@@ -276,6 +276,7 @@ async function renderModerationTab(filterStatus = "all") {
                     <div class="comm-img-wrap" data-mod-zoom="${item.id}">
                       <img src="${escapeHtml(item.image_url)}" alt="Solution" />
                       <span class="comm-match-badge">${escapeHtml(item.moderation_status)}</span>
+                      ${item.is_verified_solution ? `<span class="comm-verified-badge">✓ Verified Solution</span>` : ""}
                     </div>
                     <div class="comm-body">
                       <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -285,6 +286,7 @@ async function renderModerationTab(filterStatus = "all") {
                       <div class="comm-problem">${escapeHtml(item.problem_text)}</div>
                       <div class="comm-caption">${escapeHtml(item.caption || "")}${item.moderation_note ? `<br/><strong>Note:</strong> ${escapeHtml(item.moderation_note)}` : ""}</div>
                       <div class="table-actions" style="padding-top:0.5rem;border-top:1px solid var(--border);">
+                        <button class="btn ${item.is_verified_solution ? "btn-success" : "btn-outline"} btn-sm" data-mod-verify="${item.id}" data-verified="${item.is_verified_solution ? "1" : "0"}">${item.is_verified_solution ? "✓ Verified" : "✓ Verify Solution"}</button>
                         <button class="btn btn-success btn-sm" data-mod-action="${item.id}" data-mod-status="approved">Approve</button>
                         <button class="btn btn-amber btn-sm" data-mod-action="${item.id}" data-mod-status="flagged">Flag</button>
                         <button class="btn btn-outline btn-sm" data-mod-action="${item.id}" data-mod-status="rejected">Reject</button>
@@ -308,6 +310,22 @@ async function renderModerationTab(filterStatus = "all") {
     wrap.addEventListener("click", () => {
       const item = res.items.find((i) => String(i.id) === wrap.dataset.modZoom);
       if (item) openLightbox(item);
+    });
+  });
+
+  el.querySelectorAll("[data-mod-verify]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const cur = btn.dataset.verified === "1";
+      try {
+        const out = await apiRequest(`/api/admin/moderation/${btn.dataset.modVerify}/verify`, {
+          method: "PATCH",
+          body: { verified: !cur },
+        });
+        showToast(out.message, "success");
+        await renderModerationTab(filterStatus);
+      } catch (err) {
+        showToast(err.message, "error");
+      }
     });
   });
 
@@ -340,8 +358,14 @@ async function renderModerationTab(filterStatus = "all") {
   });
 }
 
-function renderSettingsTab(settings, onSettingsUpdated) {
+function renderSettingsTab(settings, currentUser, onSettingsUpdated) {
   const el = document.getElementById("admin-tab-settings");
+  const isPrimaryAdmin = currentUser?.role === "admin";
+  const gemConfigured = Boolean(settings.gemini_api_key_configured);
+  const gemStatusText = gemConfigured
+    ? `Active (${settings.gemini_api_key_masked} via ${settings.gemini_api_key_source})`
+    : "Not configured (using built-in Symbolic + Zero-Prior-Knowledge Engine)";
+
   el.innerHTML = `
     <form id="form-admin-settings" class="settings-card">
       <div class="setting-row">
@@ -363,13 +387,33 @@ function renderSettingsTab(settings, onSettingsUpdated) {
         </select>
       </div>
       <div class="setting-row">
-        <div><strong>AI Tutor Engine</strong><div class="small muted">Uses Built-in Symbolic Engine by default, or Gemini/OpenAI if API key env var is set.</div></div>
-        <select id="set-ai-provider" class="input" style="max-width:180px;">
+        <div><strong>AI Tutor Engine</strong><div class="small muted">Built-in Symbolic Engine works offline; Gemini adds live AI tutoring, PDF Vision &amp; Photo OCR.</div></div>
+        <select id="set-ai-provider" class="input" style="max-width:190px;">
           <option value="builtin" ${settings.ai_provider === "builtin" ? "selected" : ""}>Built-in Symbolic AI</option>
           <option value="gemini" ${settings.ai_provider === "gemini" ? "selected" : ""}>Gemini API + Fallback</option>
           <option value="openai" ${settings.ai_provider === "openai" ? "selected" : ""}>OpenAI API + Fallback</option>
         </select>
       </div>
+      <div class="setting-row">
+        <div><strong>Gemini Model</strong><div class="small muted">Used when Gemini API Key is active.</div></div>
+        <input id="set-ai-model" class="input" style="max-width:220px;" value="${escapeHtml(settings.ai_model || "gemini-2.0-flash")}" />
+      </div>
+      ${
+        isPrimaryAdmin
+          ? `<div class="setting-row" style="align-items:flex-start;">
+              <div>
+                <strong>🔑 Live GEMINI_API_KEY (Primary Admin Only)</strong>
+                <div class="small muted">Paste or update your Gemini API key live — takes effect immediately without restarting the server.<br/>Status: <strong>${escapeHtml(gemStatusText)}</strong></div>
+              </div>
+              <div style="display:grid;gap:0.4rem;width:260px;">
+                <input id="set-gemini-key" type="password" class="input" placeholder="${gemConfigured ? "Paste new key to replace..." : "Paste AIzaSy... key"}" autocomplete="off" />
+                ${gemConfigured ? `<button type="button" id="btn-clear-gemini-key" class="btn btn-danger btn-sm">Clear Stored Key</button>` : ""}
+              </div>
+            </div>`
+          : `<div class="setting-row">
+              <div><strong>🔑 GEMINI_API_KEY Status</strong><div class="small muted">${escapeHtml(gemStatusText)} (Only Primary Admin can edit)</div></div>
+            </div>`
+      }
       <div class="setting-row">
         <div><strong>Announcement Banner</strong><div class="small muted">Optional global notice shown to all signed-in learners.</div></div>
         <input id="set-banner" class="input" style="max-width:280px;" placeholder="Leave blank to hide" value="${escapeHtml(settings.announcement_banner || "")}" />
@@ -380,20 +424,41 @@ function renderSettingsTab(settings, onSettingsUpdated) {
     </form>
   `;
 
-  document.getElementById("form-admin-settings")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
+  document.getElementById("btn-clear-gemini-key")?.addEventListener("click", async () => {
+    if (!confirm("Remove the stored GEMINI_API_KEY and revert to built-in symbolic mode?")) return;
     try {
       const res = await apiRequest("/api/admin/settings", {
         method: "PATCH",
-        body: {
-          app_name: document.getElementById("set-app-name").value.trim(),
-          community_auto_approve: document.getElementById("set-auto-approve").value,
-          allow_new_registrations: document.getElementById("set-allow-reg").value,
-          ai_provider: document.getElementById("set-ai-provider").value,
-          announcement_banner: document.getElementById("set-banner").value.trim(),
-        },
+        body: { clear_gemini_key: true, ai_provider: "builtin" },
+      });
+      showToast("Gemini API key cleared.", "success");
+      renderSettingsTab(res.settings, currentUser, onSettingsUpdated);
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+
+  document.getElementById("form-admin-settings")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const payload = {
+      app_name: document.getElementById("set-app-name").value.trim(),
+      community_auto_approve: document.getElementById("set-auto-approve").value,
+      allow_new_registrations: document.getElementById("set-allow-reg").value,
+      ai_provider: document.getElementById("set-ai-provider").value,
+      ai_model: document.getElementById("set-ai-model").value.trim(),
+      announcement_banner: document.getElementById("set-banner").value.trim(),
+    };
+    const gemInput = document.getElementById("set-gemini-key");
+    if (isPrimaryAdmin && gemInput && gemInput.value.trim()) {
+      payload.gemini_api_key = gemInput.value.trim();
+    }
+    try {
+      const res = await apiRequest("/api/admin/settings", {
+        method: "PATCH",
+        body: payload,
       });
       showToast(res.message, "success");
+      renderSettingsTab(res.settings, currentUser, onSettingsUpdated);
       if (onSettingsUpdated) onSettingsUpdated(res.settings);
     } catch (err) {
       showToast(err.message, "error");

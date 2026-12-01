@@ -1,9 +1,7 @@
 /**
  * Dynamic Graph Engine: 2D (Cartesian, Polar, Conic, Inequalities), 3D (Surfaces, Curves, Vectors),
- * and Imaginary / Complex Plane (Argand Diagrams & Complex Mappings).
- *
- * Uses Plotly.js when loaded, with a built-in interactive HTML5 Canvas fallback (including drag-to-rotate 3D)
- * so graphs always render smoothly even completely offline.
+ * and Imaginary / Complex Plane (Argand Diagrams & Complex Mappings)
+ * + Live Interactive Parameter Sliders (a, b, c, r, θ) that transform graphs in real time!
  */
 
 const renderedGraphs = [];
@@ -20,10 +18,218 @@ function getThemeColors() {
   };
 }
 
-export function renderGraph(containerEl, graphSpec) {
+/**
+ * Compute a transformed copy of graphSpec from interactive slider values.
+ */
+function applySliderTransform(baseSpec, params) {
+  const sliders = baseSpec.sliders;
+  if (!sliders || !params) return baseSpec;
+  const mode = sliders.mode;
+
+  // 1. Live Quadratic y = a*x^2 + b*x + c with live roots & vertex!
+  if (mode === "quadratic") {
+    const a = Number(params.a ?? 1);
+    const b = Number(params.b ?? 0);
+    const c = Number(params.c ?? 0);
+    const vx = Math.abs(a) > 1e-6 ? -b / (2 * a) : 0;
+    const vy = a * vx * vx + b * vx + c;
+    const span = 8;
+    const xs = [], ys = [];
+    for (let i = 0; i <= 200; i++) {
+      const xv = vx - span + (2 * span * i) / 200;
+      xs.push(Number(xv.toFixed(4)));
+      ys.push(Number((a * xv * xv + b * xv + c).toFixed(4)));
+    }
+    const kpts = [];
+    if (Math.abs(a) > 1e-6) {
+      kpts.push({ x: Number(vx.toFixed(3)), y: Number(vy.toFixed(3)), label: `Vertex (${vx.toFixed(2)}, ${vy.toFixed(2)})`, kind: "extremum" });
+      const disc = b * b - 4 * a * c;
+      if (disc >= 0) {
+        const sq = Math.sqrt(disc);
+        const r1 = (-b - sq) / (2 * a);
+        const r2 = (-b + sq) / (2 * a);
+        kpts.push({ x: Number(r1.toFixed(3)), y: 0, label: `Root (${r1.toFixed(2)}, 0)`, kind: "root" });
+        if (Math.abs(r1 - r2) > 1e-4) {
+          kpts.push({ x: Number(r2.toFixed(3)), y: 0, label: `Root (${r2.toFixed(2)}, 0)`, kind: "root" });
+        }
+      }
+    }
+    return {
+      ...baseSpec,
+      title: `y = ${a}x² ${b >= 0 ? "+" : "-"} ${Math.abs(b)}x ${c >= 0 ? "+" : "-"} ${Math.abs(c)}`,
+      curves: [{ name: `y = ${a}x² + ${b}x + ${c}`, x: xs, y: ys, color: "#6366f1" }],
+      key_points: kpts,
+    };
+  }
+
+  // 2. General 2D Curve Transform: y' = a * y + k, x' = x + h
+  if (mode === "transform2d") {
+    const a = Number(params.a ?? 1);
+    const h = Number(params.h ?? 0);
+    const k = Number(params.k ?? 0);
+    return {
+      ...baseSpec,
+      curves: (baseSpec.curves || []).map((cv) => ({
+        ...cv,
+        x: cv.x.map((xv) => (xv == null ? null : Number((xv + h).toFixed(4)))),
+        y: cv.y.map((yv) => (yv == null ? null : Number((a * yv + k).toFixed(4)))),
+      })),
+      key_points: (baseSpec.key_points || []).map((p) => ({
+        ...p,
+        x: Number((p.x + h).toFixed(3)),
+        y: Number((a * p.y + k).toFixed(3)),
+      })),
+      shaded_region: baseSpec.shaded_region
+        ? {
+            ...baseSpec.shaded_region,
+            x: baseSpec.shaded_region.x.map((xv) => (xv == null ? null : Number((xv + h).toFixed(4)))),
+            y: baseSpec.shaded_region.y.map((yv) => (yv == null ? null : Number((a * yv + k).toFixed(4)))),
+          }
+        : null,
+    };
+  }
+
+  // 3. Polar Curve: r' = a * r + shift
+  if (mode === "polar") {
+    const a = Number(params.a ?? 1);
+    const shift = Number(params.shift ?? 0);
+    const newR = (baseSpec.r || []).map((rv) => (rv == null ? null : Number((a * rv + shift).toFixed(4))));
+    const newX = newR.map((rv, i) => (rv == null ? null : Number((rv * Math.cos(((baseSpec.theta_deg[i] || 0) * Math.PI) / 180)).toFixed(4))));
+    const newY = newR.map((rv, i) => (rv == null ? null : Number((rv * Math.sin(((baseSpec.theta_deg[i] || 0) * Math.PI) / 180)).toFixed(4))));
+    return { ...baseSpec, r: newR, x: newX, y: newY };
+  }
+
+  // 4. 3D Surface: z' = a * z + c
+  if (mode === "surface3d") {
+    const a = Number(params.a ?? 1);
+    const c = Number(params.c ?? 0);
+    return {
+      ...baseSpec,
+      z: (baseSpec.z || []).map((row) => row.map((zv) => (zv == null ? null : Number((a * zv + c).toFixed(4))))),
+    };
+  }
+
+  // 5. 3D Vectors: scale u by a, v by b, live recompute cross product!
+  if (mode === "vectors3d") {
+    const a = Number(params.a ?? 1);
+    const b = Number(params.b ?? 1);
+    const vecs = (baseSpec.vectors || []).map((v) => ({ ...v, to: [...v.to] }));
+    if (vecs[0]) vecs[0].to = vecs[0].to.map((n) => Number((n * a).toFixed(3)));
+    if (vecs[1]) vecs[1].to = vecs[1].to.map((n) => Number((n * b).toFixed(3)));
+    if (vecs[2] && vecs[0] && vecs[1]) {
+      const u = vecs[0].to, v = vecs[1].to;
+      vecs[2].to = [
+        Number((u[1] * v[2] - u[2] * v[1]).toFixed(3)),
+        Number((u[2] * v[0] - u[0] * v[2]).toFixed(3)),
+        Number((u[0] * v[1] - u[1] * v[0]).toFixed(3)),
+      ];
+    }
+    return { ...baseSpec, vectors: vecs };
+  }
+
+  // 6. 3D Space Curve
+  if (mode === "curve3d") {
+    const a = Number(params.a ?? 1);
+    const b = Number(params.b ?? 1);
+    return {
+      ...baseSpec,
+      x: baseSpec.x.map((v) => Number((v * a).toFixed(4))),
+      y: baseSpec.y.map((v) => Number((v * a).toFixed(4))),
+      z: baseSpec.z.map((v) => Number((v * b).toFixed(4))),
+    };
+  }
+
+  // 7. Complex Argand Plane: multiply by r * e^(i*theta)
+  if (mode === "complex") {
+    const r = Number(params.r ?? 1);
+    const rad = (Number(params.theta ?? 0) * Math.PI) / 180;
+    const cosT = Math.cos(rad);
+    const sinT = Math.sin(rad);
+    const newPts = (baseSpec.points || []).map((p) => {
+      const re = r * (p.re * cosT - p.im * sinT);
+      const im = r * (p.re * sinT + p.im * cosT);
+      return {
+        ...p,
+        re: Number(re.toFixed(3)),
+        im: Number(im.toFixed(3)),
+        label: `${re.toFixed(2)} ${im >= 0 ? "+" : "-"} ${Math.abs(im).toFixed(2)}i`,
+      };
+    });
+    return {
+      ...baseSpec,
+      points: newPts,
+      circle_radius: baseSpec.circle_radius ? Number((baseSpec.circle_radius * r).toFixed(3)) : null,
+    };
+  }
+
+  return baseSpec;
+}
+
+export function renderGraph(containerEl, graphSpec, sliderHostEl = null) {
   if (!containerEl || !graphSpec) return;
-  renderedGraphs.push({ el: containerEl, spec: graphSpec });
+  const entry = { el: containerEl, baseSpec: graphSpec, currentSpec: graphSpec };
+  renderedGraphs.push(entry);
   _drawGraph(containerEl, graphSpec);
+
+  if (sliderHostEl && graphSpec.sliders && graphSpec.sliders.controls?.length) {
+    mountSliders(sliderHostEl, entry);
+  }
+}
+
+function mountSliders(hostEl, entry) {
+  const { controls, formula_label } = entry.baseSpec.sliders;
+  const params = {};
+  controls.forEach((c) => {
+    params[c.id] = c.value;
+  });
+
+  hostEl.innerHTML = "";
+  const header = document.createElement("div");
+  header.className = "sliders-head";
+  header.innerHTML = `
+    <span class="sliders-title">🎛️ Interactive Parameters ${formula_label ? `<code>${formula_label}</code>` : ""}</span>
+    <button type="button" class="btn btn-ghost btn-sm sliders-reset">↺ Reset</button>
+  `;
+  hostEl.appendChild(header);
+
+  const grid = document.createElement("div");
+  grid.className = "sliders-grid";
+
+  const inputsMap = {};
+  controls.forEach((ctrl) => {
+    const wrap = document.createElement("div");
+    wrap.className = "slider-item";
+    wrap.innerHTML = `
+      <div class="slider-label-row">
+        <span>${ctrl.label}</span>
+        <strong class="slider-val">${ctrl.value}</strong>
+      </div>
+      <input type="range" class="param-slider" min="${ctrl.min}" max="${ctrl.max}" step="${ctrl.step}" value="${ctrl.value}" />
+    `;
+    const inp = wrap.querySelector("input");
+    const valEl = wrap.querySelector(".slider-val");
+    inputsMap[ctrl.id] = { inp, valEl, def: ctrl.value };
+
+    inp.addEventListener("input", () => {
+      params[ctrl.id] = Number(inp.value);
+      valEl.textContent = inp.value;
+      entry.currentSpec = applySliderTransform(entry.baseSpec, params);
+      _drawGraph(entry.el, entry.currentSpec);
+    });
+    grid.appendChild(wrap);
+  });
+
+  header.querySelector(".sliders-reset")?.addEventListener("click", () => {
+    Object.entries(inputsMap).forEach(([id, item]) => {
+      item.inp.value = item.def;
+      item.valEl.textContent = String(item.def);
+      params[id] = item.def;
+    });
+    entry.currentSpec = entry.baseSpec;
+    _drawGraph(entry.el, entry.baseSpec);
+  });
+
+  hostEl.appendChild(grid);
 }
 
 export function rerenderAllGraphsForTheme() {
@@ -33,7 +239,7 @@ export function rerenderAllGraphsForTheme() {
       renderedGraphs.splice(i, 1);
       continue;
     }
-    _drawGraph(item.el, item.spec);
+    _drawGraph(item.el, item.currentSpec || item.baseSpec);
   }
 }
 
@@ -61,7 +267,6 @@ function _renderWithPlotly(el, spec) {
   };
   const config = { responsive: true, displaylogo: false, scrollZoom: true };
 
-  // 1. 2D Polar Plot
   if (spec.dimension === "2d" && spec.kind === "polar") {
     const traces = [{
       type: "scatterpolar",
@@ -79,43 +284,19 @@ function _renderWithPlotly(el, spec) {
         angularaxis: { gridcolor: c.grid, linecolor: c.axis },
       },
     };
-    window.Plotly.newPlot(el, traces, layout, config);
+    window.Plotly.react(el, traces, layout, config);
     return;
   }
 
-  // 2. 2D Cartesian / Conic / Inequality / Shaded Integral
   if (spec.dimension === "2d") {
     const traces = [];
     if (spec.shaded_region && spec.shaded_region.x) {
       const sr = spec.shaded_region;
       if (sr.y_to !== undefined) {
-        traces.push({
-          x: sr.x,
-          y: sr.x.map(() => sr.y_to),
-          mode: "lines",
-          line: { width: 0 },
-          showlegend: false,
-          hoverinfo: "skip",
-        });
-        traces.push({
-          x: sr.x,
-          y: sr.y,
-          mode: "lines",
-          fill: "tonexty",
-          fillcolor: "rgba(99, 102, 241, 0.22)",
-          line: { width: 0 },
-          name: sr.name || "Feasible Region",
-        });
+        traces.push({ x: sr.x, y: sr.x.map(() => sr.y_to), mode: "lines", line: { width: 0 }, showlegend: false, hoverinfo: "skip" });
+        traces.push({ x: sr.x, y: sr.y, mode: "lines", fill: "tonexty", fillcolor: "rgba(99, 102, 241, 0.22)", line: { width: 0 }, name: sr.name || "Feasible Region" });
       } else {
-        traces.push({
-          x: sr.x,
-          y: sr.y,
-          mode: "lines",
-          fill: "tozeroy",
-          fillcolor: "rgba(16, 185, 129, 0.28)",
-          line: { color: "#10b981", width: 1 },
-          name: sr.name || "Shaded Area",
-        });
+        traces.push({ x: sr.x, y: sr.y, mode: "lines", fill: "tozeroy", fillcolor: "rgba(16, 185, 129, 0.28)", line: { color: "#10b981", width: 1 }, name: sr.name || "Shaded Area" });
       }
     }
 
@@ -152,11 +333,10 @@ function _renderWithPlotly(el, spec) {
       xaxis: { title: spec.x_label || "x", gridcolor: c.grid, zerolinecolor: c.axis, zerolinewidth: 1.8 },
       yaxis: { title: spec.y_label || "y", gridcolor: c.grid, zerolinecolor: c.axis, zerolinewidth: 1.8 },
     };
-    window.Plotly.newPlot(el, traces, layout, config);
+    window.Plotly.react(el, traces, layout, config);
     return;
   }
 
-  // 3. Complex / Imaginary Plane (Argand Diagram & Mappings)
   if (spec.dimension === "complex") {
     const traces = [];
     if (spec.circle_radius && spec.circle_radius > 0) {
@@ -208,11 +388,10 @@ function _renderWithPlotly(el, spec) {
       xaxis: { title: "Real Axis (Re)", gridcolor: c.grid, zerolinecolor: c.axis, zerolinewidth: 2, scaleanchor: "y" },
       yaxis: { title: "Imaginary Axis (Im)", gridcolor: c.grid, zerolinecolor: c.axis, zerolinewidth: 2 },
     };
-    window.Plotly.newPlot(el, traces, layout, config);
+    window.Plotly.react(el, traces, layout, config);
     return;
   }
 
-  // 4. Interactive 3D Surface, Space Curve, or 3D Vectors
   if (spec.dimension === "3d") {
     const traces = [];
     if (spec.kind === "surface") {
@@ -261,7 +440,7 @@ function _renderWithPlotly(el, spec) {
         zaxis: { title: spec.z_label || "Z", gridcolor: c.grid, color: c.text },
       },
     };
-    window.Plotly.newPlot(el, traces, layout, config);
+    window.Plotly.react(el, traces, layout, config);
   }
 }
 
@@ -305,7 +484,6 @@ function _renderWithCanvasFallback(el, spec) {
       ctx.fillStyle = c.bg;
       ctx.fillRect(0, 0, w, h);
       const scale = Math.min(w, h) * 0.065;
-      // Draw 3D axes
       [[5, 0, 0, "X", "#ef4444"], [0, 5, 0, "Y", "#10b981"], [0, 0, 5, "Z", "#6366f1"]].forEach(([ax, ay, az, lbl, col]) => {
         const [x0, y0] = project(0, 0, 0, scale);
         const [x1, y1] = project(ax, ay, az, scale);
@@ -357,7 +535,6 @@ function _renderWithCanvasFallback(el, spec) {
     return;
   }
 
-  // 2D / Polar / Complex Canvas Fallback
   ctx.fillStyle = c.bg;
   ctx.fillRect(0, 0, w, h);
 
@@ -382,7 +559,6 @@ function _renderWithCanvasFallback(el, spec) {
   const mapX = (x) => pad + ((x - minX) / (maxX - minX || 1)) * (w - 2 * pad);
   const mapY = (y) => h - pad - ((y - minY) / (maxY - minY || 1)) * (h - 2 * pad);
 
-  // Axes
   ctx.strokeStyle = c.axis;
   ctx.lineWidth = 1.4;
   ctx.beginPath();
@@ -394,10 +570,7 @@ function _renderWithCanvasFallback(el, spec) {
     (spec.points || []).forEach((p) => {
       ctx.strokeStyle = p.color || "#6366f1";
       ctx.lineWidth = 2.4;
-      ctx.beginPath();
-      ctx.moveTo(mapX(0), mapY(0));
-      ctx.lineTo(mapX(p.re), mapY(p.im));
-      ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(mapX(0), mapY(0)); ctx.lineTo(mapX(p.re), mapY(p.im)); ctx.stroke();
       ctx.fillStyle = p.color || "#6366f1";
       ctx.beginPath(); ctx.arc(mapX(p.re), mapY(p.im), 5, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = c.text; ctx.font = "12px sans-serif";

@@ -13,6 +13,16 @@ from app.config import (
 )
 from app.db import db_session, get_settings, log_audit, serialize_user, utc_now
 from app.security import hash_password, validate_password_strength
+from app.tutor_ai import get_effective_gemini_key, mask_api_key
+
+
+def _sanitize_settings_for_admin(settings: Dict[str, str]) -> Dict[str, Any]:
+    out: Dict[str, Any] = {k: v for k, v in settings.items() if k != "gemini_api_key"}
+    eff = get_effective_gemini_key(settings)
+    out["gemini_api_key_configured"] = bool(eff)
+    out["gemini_api_key_masked"] = mask_api_key(eff) if eff else ""
+    out["gemini_api_key_source"] = "admin_console" if (settings.get("gemini_api_key") or "").strip() else ("env_var" if eff else "none")
+    return out
 
 
 def _err(status: int, message: str) -> Tuple[int, Dict[str, Any]]:
@@ -91,7 +101,7 @@ def handle_admin_overview(user: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
             },
         },
         "recent_audit_logs": recent_logs,
-        "settings": settings,
+        "settings": _sanitize_settings_for_admin(settings),
     }
 
 
@@ -277,17 +287,18 @@ def handle_admin_list_moderation(user: Dict[str, Any], query_params: Dict[str, A
     status_filter = (query_params.get("status") or "all").strip().lower()
     sql = """
         SELECT cs.*, u.username AS author_username, u.display_name AS author_display_name,
-               m.username AS moderator_username
+               m.username AS moderator_username, v.username AS verified_by_username
         FROM community_solutions cs
         JOIN users u ON u.id = cs.user_id
         LEFT JOIN users m ON m.id = cs.moderated_by
+        LEFT JOIN users v ON v.id = cs.verified_by
         WHERE 1=1
     """
     params = []
     if status_filter in ("pending", "approved", "flagged", "rejected"):
         sql += " AND cs.moderation_status = ?"
         params.append(status_filter)
-    sql += " ORDER BY CASE cs.moderation_status WHEN 'flagged' THEN 0 WHEN 'pending' THEN 1 WHEN 'approved' THEN 2 ELSE 3 END, cs.created_at DESC LIMIT 100"
+    sql += " ORDER BY CASE cs.moderation_status WHEN 'flagged' THEN 0 WHEN 'pending' THEN 1 WHEN 'approved' THEN 2 ELSE 3 END, cs.is_verified_solution DESC, cs.created_at DESC LIMIT 100"
 
     with db_session() as conn:
         rows = conn.execute(sql, params).fetchall()
@@ -305,6 +316,8 @@ def handle_admin_list_moderation(user: Dict[str, Any], query_params: Dict[str, A
             "moderation_note": r["moderation_note"] or "",
             "moderated_by": r["moderator_username"],
             "moderated_at": r["moderated_at"],
+            "is_verified_solution": bool(r["is_verified_solution"]),
+            "verified_by": r["verified_by_username"] or "",
             "upvotes": r["upvotes"],
             "author_username": r["author_username"],
             "author_display_name": r["author_display_name"] or r["author_username"],
@@ -313,6 +326,42 @@ def handle_admin_list_moderation(user: Dict[str, Any], query_params: Dict[str, A
         for r in rows
     ]
     return 200, {"ok": True, "items": items}
+
+
+def handle_admin_toggle_verify_solution(user: Dict[str, Any], solution_id: int, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    """Allow the 1 Primary Admin and 3 Sub-Admins to award/remove the '✓ Verified Solution' badge."""
+    ok, err = _require_staff(user)
+    if not ok:
+        return err
+
+    now = utc_now()
+    with db_session() as conn:
+        sol = conn.execute("SELECT * FROM community_solutions WHERE id = ?", (solution_id,)).fetchone()
+        if not sol:
+            return _err(404, "Community solution not found.")
+        desired = body.get("verified")
+        new_val = (0 if sol["is_verified_solution"] else 1) if desired is None else (1 if bool(desired) else 0)
+        if new_val == 1:
+            conn.execute(
+                """
+                UPDATE community_solutions
+                SET is_verified_solution = 1, verified_by = ?, verified_at = ?, moderation_status = 'approved'
+                WHERE id = ?
+                """,
+                (user["id"], now, solution_id),
+            )
+            action_name = "moderation.verify_solution"
+            msg = f"Solution #{solution_id} awarded the ✓ Verified Solution badge!"
+        else:
+            conn.execute(
+                "UPDATE community_solutions SET is_verified_solution = 0, verified_by = NULL, verified_at = NULL WHERE id = ?",
+                (solution_id,),
+            )
+            action_name = "moderation.unverify_solution"
+            msg = f"Removed Verified Solution badge from solution #{solution_id}."
+        log_audit(conn, user, action_name, "community_solution", solution_id, msg)
+
+    return 200, {"ok": True, "solution_id": solution_id, "is_verified_solution": bool(new_val), "message": msg}
 
 
 def handle_admin_moderate_item(user: Dict[str, Any], solution_id: int, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
@@ -392,6 +441,20 @@ def handle_admin_update_settings(user: Dict[str, Any], body: Dict[str, Any]) -> 
         "max_upload_mb",
     }
     updates = {k: str(v).strip() for k, v in body.items() if k in allowed_keys}
+
+    # Primary Admin ONLY can set or clear live GEMINI_API_KEY directly in Admin Console without restarting server!
+    if "gemini_api_key" in body or body.get("clear_gemini_key"):
+        if user["role"] != ROLE_ADMIN:
+            return _err(403, "Only the Primary Admin can configure or clear the live GEMINI_API_KEY.")
+        if body.get("clear_gemini_key"):
+            updates["gemini_api_key"] = ""
+        else:
+            raw_gem = str(body.get("gemini_api_key") or "").strip()
+            if raw_gem:
+                updates["gemini_api_key"] = raw_gem
+                if "ai_provider" not in updates:
+                    updates["ai_provider"] = "gemini"
+
     if not updates:
         return _err(400, "No valid settings provided.")
 
@@ -406,17 +469,18 @@ def handle_admin_update_settings(user: Dict[str, Any], body: Dict[str, Any]) -> 
                 """,
                 (k, v, user["id"], now),
             )
+        safe_log = {k: (mask_api_key(v) if k == "gemini_api_key" else v) for k, v in updates.items()}
         log_audit(
             conn,
             user,
             "admin.update_settings",
             "app_settings",
             ",".join(sorted(updates.keys())),
-            f"Updated settings: {updates}",
+            f"Updated settings: {safe_log}",
         )
         new_settings = get_settings(conn)
 
-    return 200, {"ok": True, "message": "Application settings saved.", "settings": new_settings}
+    return 200, {"ok": True, "message": "Application settings saved (live without restart).", "settings": _sanitize_settings_for_admin(new_settings)}
 
 
 def handle_admin_audit_logs(user: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:

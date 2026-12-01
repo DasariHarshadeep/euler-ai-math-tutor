@@ -61,11 +61,13 @@ export function renderCommunityCards(containerEl, solutions, currentUser, { onCh
         : sol.topic;
 
     const canDelete = currentUser && (currentUser.id === sol.author?.id || ["admin", "sub_admin"].includes(currentUser.role));
+    const isStaff = currentUser && ["admin", "sub_admin"].includes(currentUser.role);
 
     card.innerHTML = `
       <div class="comm-img-wrap" data-zoom="1">
         <img src="${escapeHtml(sol.image_url)}" alt="Community solution for ${escapeHtml(sol.problem_text)}" loading="lazy" />
         <span class="comm-match-badge">${escapeHtml(matchLabel)}</span>
+        ${sol.is_verified_solution ? `<span class="comm-verified-badge">✓ Verified Solution</span>` : ""}
       </div>
       <div class="comm-body">
         <div class="comm-problem">${escapeHtml(sol.problem_text)}</div>
@@ -73,9 +75,14 @@ export function renderCommunityCards(containerEl, solutions, currentUser, { onCh
         <div class="comm-footer">
           <span class="muted">@${escapeHtml(sol.author?.username || "member")}</span>
           <div class="comm-actions">
-            <button type="button" class="upvote-btn ${sol.user_upvoted ? "active" : ""}" data-upvote="${sol.id}">
+            <button type="button" class="upvote-btn ${sol.user_upvoted ? "active" : ""}" data-upvote="${sol.id}" title="Upvote helpful solution">
               ▲ <span>${sol.upvotes}</span>
             </button>
+            ${
+              isStaff
+                ? `<button type="button" class="btn ${sol.is_verified_solution ? "btn-success" : "btn-outline"} btn-sm" data-verify="${sol.id}" data-verified="${sol.is_verified_solution ? "1" : "0"}" title="Toggle Admin/Sub-Admin Verified Solution badge">✓</button>`
+                : ""
+            }
             <button type="button" class="btn btn-ghost btn-sm" data-flag="${sol.id}" title="Flag for moderation">⚑</button>
             ${canDelete ? `<button type="button" class="btn btn-ghost btn-sm" data-del="${sol.id}" title="Delete">🗑</button>` : ""}
           </div>
@@ -84,6 +91,21 @@ export function renderCommunityCards(containerEl, solutions, currentUser, { onCh
     `;
 
     card.querySelector("[data-zoom]")?.addEventListener("click", () => openLightbox(sol));
+
+    card.querySelector("[data-verify]")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const currently = btn.dataset.verified === "1";
+      try {
+        const res = await apiRequest(`/api/admin/moderation/${sol.id}/verify`, {
+          method: "PATCH",
+          body: { verified: !currently },
+        });
+        showToast(res.message, "success");
+        if (onChanged) onChanged();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
 
     card.querySelector("[data-upvote]")?.addEventListener("click", async (e) => {
       const btn = e.currentTarget;

@@ -20,6 +20,7 @@ from app.routes_admin import (
     handle_admin_moderate_item,
     handle_admin_overview,
     handle_admin_reset_password,
+    handle_admin_toggle_verify_solution,
     handle_admin_update_role,
     handle_admin_update_settings,
     handle_admin_update_status,
@@ -51,11 +52,18 @@ from app.routes_external import (
     handle_admin_revoke_api_key,
     handle_external_solve,
 )
+from app.routes_pdf import (
+    handle_pdf_list_sessions,
+    handle_pdf_navigate,
+    handle_pdf_upload,
+)
 from app.routes_tutor import (
     handle_delete_thread,
     handle_followup_message,
+    handle_generate_practice,
     handle_get_thread,
     handle_list_threads,
+    handle_scan_question,
     handle_solve,
 )
 
@@ -106,7 +114,7 @@ class EulerRequestHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0") or "0")
         if length <= 0:
             return {}
-        if length > 14 * 1024 * 1024:
+        if length > 20 * 1024 * 1024:
             raise ValueError("Request payload too large.")
         raw = self.rfile.read(length)
         return json.loads(raw.decode("utf-8"))
@@ -195,6 +203,8 @@ class EulerRequestHandler(BaseHTTPRequestHandler):
         # ---- Tutor & Math Solver ----
         if method == "POST" and path == "/api/tutor/solve":
             return handle_solve(user, body)
+        if method == "POST" and path == "/api/tutor/scan":
+            return handle_scan_question(user, body)
         if method == "GET" and path == "/api/tutor/threads":
             return handle_list_threads(user, qs)
 
@@ -209,6 +219,19 @@ class EulerRequestHandler(BaseHTTPRequestHandler):
         m = re.match(r"^/api/tutor/threads/(\d+)/messages$", path)
         if m and method == "POST":
             return handle_followup_message(user, int(m.group(1)), body)
+
+        m = re.match(r"^/api/tutor/threads/(\d+)/practice$", path)
+        if m and method == "POST":
+            return handle_generate_practice(user, int(m.group(1)))
+
+        # ---- PDF Worksheet One-by-One Guided Solver ----
+        if method == "POST" and path == "/api/pdf/upload":
+            return handle_pdf_upload(user, body)
+        if method == "GET" and path == "/api/pdf/sessions":
+            return handle_pdf_list_sessions(user)
+        m = re.match(r"^/api/pdf/sessions/(\d+)/navigate$", path)
+        if m and method == "POST":
+            return handle_pdf_navigate(user, int(m.group(1)), body)
 
         # ---- Community Solutions ("+" Add Picture) ----
         if path == "/api/community/solutions":
@@ -252,6 +275,10 @@ class EulerRequestHandler(BaseHTTPRequestHandler):
         m = re.match(r"^/api/admin/users/(\d+)/reset-password$", path)
         if m and method == "POST":
             return handle_admin_reset_password(user, int(m.group(1)), body)
+
+        m = re.match(r"^/api/admin/moderation/(\d+)/verify$", path)
+        if m and method == "PATCH":
+            return handle_admin_toggle_verify_solution(user, int(m.group(1)), body)
 
         m = re.match(r"^/api/admin/moderation/(\d+)$", path)
         if m:

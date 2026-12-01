@@ -37,9 +37,11 @@ def handle_list_community(user: Dict[str, Any], query_params: Dict[str, Any]) ->
 
         sql = """
             SELECT cs.*, u.username AS author_username, u.display_name AS author_display_name, u.role AS author_role,
+                   v.username AS verified_by_username,
                    EXISTS(SELECT 1 FROM community_upvotes cu WHERE cu.solution_id = cs.id AND cu.user_id = ?) AS user_upvoted
             FROM community_solutions cs
             JOIN users u ON u.id = cs.user_id
+            LEFT JOIN users v ON v.id = cs.verified_by
             WHERE (cs.moderation_status = 'approved' OR cs.user_id = ?)
         """
         params = [user["id"], user["id"]]
@@ -50,7 +52,7 @@ def handle_list_community(user: Dict[str, Any], query_params: Dict[str, Any]) ->
             sql += " AND (lower(cs.problem_text) LIKE ? OR lower(cs.tags) LIKE ? OR lower(cs.caption) LIKE ? OR lower(cs.topic) LIKE ?)"
             like = f"%{q}%"
             params.extend([like, like, like, like])
-        sql += " ORDER BY cs.upvotes DESC, cs.created_at DESC LIMIT 40"
+        sql += " ORDER BY cs.is_verified_solution DESC, cs.upvotes DESC, cs.created_at DESC LIMIT 40"
         rows = conn.execute(sql, params).fetchall()
 
     items = [
@@ -63,6 +65,8 @@ def handle_list_community(user: Dict[str, Any], query_params: Dict[str, Any]) ->
             "caption": r["caption"] or "",
             "image_url": f"/uploads/{r['image_filename']}",
             "moderation_status": r["moderation_status"],
+            "is_verified_solution": bool(r["is_verified_solution"]),
+            "verified_by_username": r["verified_by_username"] or "",
             "upvotes": r["upvotes"],
             "user_upvoted": bool(r["user_upvoted"]),
             "author": {

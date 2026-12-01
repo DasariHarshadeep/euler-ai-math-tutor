@@ -5,9 +5,10 @@ import secrets
 from typing import Any, Dict, Optional, Tuple
 
 from app.config import DATA_DIR, ROLE_ADMIN
-from app.db import db_session, log_audit, utc_now
-from app.math_engine import normalize_problem_key, solve_math_problem
+from app.db import db_session, get_settings, log_audit, utc_now
+from app.math_engine import normalize_problem_key
 from app.routes_tutor import fetch_matching_community_solutions
+from app.tutor_ai import solve_with_full_pedagogy
 
 
 DEFAULT_API_KEY_FILE = DATA_DIR / ".external_api_key"
@@ -140,7 +141,9 @@ def handle_external_solve(api_key_row: Dict[str, Any], body: Dict[str, Any]) -> 
     include_community = bool(body.get("include_community", True))
 
     try:
-        sol = solve_math_problem(problem)
+        with db_session() as conn:
+            settings = get_settings(conn)
+        sol = solve_with_full_pedagogy(problem, settings)
     except Exception as exc:
         return 400, {"ok": False, "error": f"Could not solve expression: {exc}"}
 
@@ -161,6 +164,7 @@ def handle_external_solve(api_key_row: Dict[str, Any], body: Dict[str, Any]) -> 
         "summary": sol.get("summary", ""),
         "final_answer_latex": sol.get("final_answer_latex", ""),
         "steps": sol.get("steps", []),
+        "pedagogy": sol.get("pedagogy", {}),
         "graph": sol.get("graph"),
         "alt_method": sol.get("alt_method", ""),
         "community_solutions": community,

@@ -281,21 +281,38 @@
           <!-- Smart Search & Input Bar -->
           <div class="solver-bar-card">
             <form id="form-solve" class="solver-input-row">
-              <button type="button" id="btn-add-pic-search" class="plus-btn" title="Share a handwritten or printed solution picture (+)" aria-label="Add community solution picture">
+              <button type="button" id="btn-add-pic-search" class="plus-btn" title="Add Community Solution Picture (share your handwritten answer)" aria-label="Add community solution picture">
                 +
               </button>
               <input
                 id="math-search-input"
                 type="text"
                 class="solver-input"
-                placeholder="Type or paste any math problem: x^2 - 5x + 6 = 0, d/dx(sin(x)*x^2), z = x^2 - y^2, (3+4i)(1-2i)..."
+                placeholder="Type, speak, scan, or upload a PDF worksheet: x^2 - 5x + 6 = 0, d/dx(sin(x)*x^2), z = x^2 - y^2..."
                 autocomplete="off"
               />
+              <button type="button" id="btn-voice-search" class="icon-btn" title="Voice Input — Speak your math problem">
+                🎤
+              </button>
               <button type="button" id="btn-toggle-keyboard" class="icon-btn kb-toggle" title="Toggle Interactive Math Keyboard">
                 ∑√π
               </button>
               <button type="submit" class="btn btn-primary solver-submit">Solve</button>
             </form>
+
+            <!-- Dedicated Action Strip: PDF Worksheet One-by-One | Snap-to-Solve | Share Community Answer -->
+            <div class="solver-tools-strip">
+              <label class="tool-chip tool-pdf" title="Upload a PDF worksheet or exam and solve questions strictly one-by-one">
+                📄 Upload PDF Worksheet / Exam
+                <input id="pdf-upload-input" type="file" accept="application/pdf,.pdf" class="sr-only" />
+              </label>
+              <button type="button" id="btn-scan-question" class="tool-chip tool-scan" title="Snap a photo of a math question or draw on the handwriting canvas to solve it">
+                📷 Scan Question / Draw
+              </button>
+              <button type="button" id="btn-share-solution-strip" class="tool-chip tool-comm" title="Upload a photo of your own worked solution to share with the community">
+                ➕ Share Community Solution Picture
+              </button>
+            </div>
 
             <!-- Live LaTeX / KaTeX Preview -->
             <div id="live-math-preview" class="live-preview hidden">
@@ -305,6 +322,26 @@
 
             <!-- Interactive Math Keyboard Helper -->
             <div id="math-keyboard" class="math-keyboard hidden"></div>
+          </div>
+
+          <!-- PDF One-by-One Guided Queue & Progress Bar -->
+          <div id="pdf-session-banner" class="pdf-banner hidden">
+            <div class="pdf-banner-top">
+              <div class="pdf-meta">
+                <span class="pill pill-accent">📄 PDF Guided Mode</span>
+                <strong id="pdf-filename-label">worksheet.pdf</strong>
+                <span id="pdf-progress-label" class="pdf-counter">Question 1 of 1</span>
+              </div>
+              <div class="pdf-nav-btns">
+                <button type="button" id="btn-pdf-prev" class="btn btn-outline btn-sm">← Previous Question</button>
+                <button type="button" id="btn-pdf-next" class="btn btn-primary btn-sm">Next Question →</button>
+                <button type="button" id="btn-pdf-close" class="icon-btn" title="Exit PDF Guided Queue">✕</button>
+              </div>
+            </div>
+            <div class="pdf-progress-track">
+              <div id="pdf-progress-fill" class="pdf-progress-fill" style="width:0%"></div>
+            </div>
+            <div id="pdf-queue-pills" class="pdf-queue-pills"></div>
           </div>
 
           <!-- Empty State (before first solve) -->
@@ -354,8 +391,22 @@
               </button>
             </div>
 
-            <!-- Messages Stream (Initial Solution + Steps + Graphs + Follow-ups) -->
+            <!-- Messages Stream (Initial Solution + 3 Modes + Steps + Graphs + Follow-ups) -->
             <div id="thread-messages" class="messages-stream"></div>
+
+            <!-- Action Bar: Practice Quiz + Download PDF + Listen Aloud -->
+            <div class="solution-action-bar">
+              <button type="button" id="btn-gen-practice" class="btn btn-outline btn-sm">
+                🎯 Generate 3 Similar Practice Problems
+              </button>
+              <button type="button" id="btn-download-pdf" class="btn btn-outline btn-sm">
+                📥 Download Solution as PDF
+              </button>
+              <button type="button" id="btn-listen-aloud" class="btn btn-outline btn-sm">
+                🔊 Listen Aloud
+              </button>
+            </div>
+            <div id="practice-quiz-panel" class="practice-panel hidden"></div>
 
             <!-- Community Contributed Solutions Panel -->
             <section id="thread-community-section" class="community-panel">
@@ -383,9 +434,10 @@
                   id="followup-input"
                   type="text"
                   class="input"
-                  placeholder="Ask a follow-up question (e.g., 'Why did we divide by 2 in step 3?')"
+                  placeholder="Ask a follow-up (e.g., 'Why step 2?', 'What does Δ mean?', or type 'next' in PDF mode)"
                   autocomplete="off"
                 />
+                <button type="button" id="btn-voice-followup" class="icon-btn" title="Voice Follow-Up">🎤</button>
                 <button type="submit" class="btn btn-primary">Send</button>
               </form>
             </div>
@@ -503,6 +555,79 @@
           <button type="submit" class="btn btn-primary">Publish to Community</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL: SNAP-TO-SOLVE (PHOTO MATH SCANNER + HANDWRITING CANVAS)        -->
+  <!-- ===================================================================== -->
+  <div id="scan-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="scan-modal-title">
+    <div class="modal-backdrop" data-close-modal="scan-modal"></div>
+    <div class="modal-card scan-modal-card">
+      <div class="modal-header">
+        <h3 id="scan-modal-title">📷 Snap-to-Solve (Scan Question or Draw)</h3>
+        <button type="button" class="icon-btn" data-close-modal="scan-modal">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted small" style="margin:0;">
+          Capture a math question to solve it with EulerAI. <em>(To share your own handwritten answer with other learners, use the ➕ Share Community Solution Picture button instead.)</em>
+        </p>
+
+        <div class="scan-tabs">
+          <button type="button" class="scan-tab active" data-scan-tab="photo">📷 Photo / Camera Scan</button>
+          <button type="button" class="scan-tab" data-scan-tab="canvas">✍️ Handwriting Scratchpad</button>
+        </div>
+
+        <!-- Tab 1: Photo Scan -->
+        <div id="scan-pane-photo" class="scan-pane active">
+          <div class="capture-actions">
+            <label class="capture-btn">
+              📷 Take Photo of Question
+              <input id="scan-camera-input" type="file" accept="image/*" capture="environment" class="sr-only" />
+            </label>
+            <label class="capture-btn secondary">
+              📁 Upload Question Image
+              <input id="scan-file-input" type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" class="sr-only" />
+            </label>
+          </div>
+          <div id="scan-photo-preview-wrap" class="upload-preview hidden">
+            <img id="scan-photo-preview" alt="Scanned math question" />
+            <button type="button" id="btn-run-photo-ocr" class="btn btn-primary btn-sm">✨ Extract Equation from Photo</button>
+          </div>
+        </div>
+
+        <!-- Tab 2: Handwriting Canvas -->
+        <div id="scan-pane-canvas" class="scan-pane">
+          <div class="canvas-toolbar">
+            <button type="button" id="btn-canvas-pen" class="btn btn-primary btn-sm">✏️ Pen</button>
+            <button type="button" id="btn-canvas-eraser" class="btn btn-outline btn-sm">🧽 Eraser</button>
+            <button type="button" id="btn-canvas-undo" class="btn btn-ghost btn-sm">↩ Undo</button>
+            <button type="button" id="btn-canvas-clear" class="btn btn-ghost btn-sm">🗑 Clear</button>
+            <button type="button" id="btn-run-canvas-ocr" class="btn btn-success btn-sm" style="margin-left:auto;">✨ Extract Drawing</button>
+          </div>
+          <div class="scratchpad-wrap">
+            <canvas id="math-scratchpad" width="560" height="210"></canvas>
+          </div>
+        </div>
+
+        <!-- Extracted Equation Confirmation & Solve -->
+        <div class="scan-result-box">
+          <div id="scan-status-note" class="small muted" style="margin-bottom:0.4rem;">
+            Upload a photo or draw an equation above, then confirm or tweak the extracted math below.
+          </div>
+          <label class="field-label" for="scan-extracted-input">Extracted Math Expression</label>
+          <input id="scan-extracted-input" type="text" class="input" placeholder="e.g., x^2 - 5x + 6 = 0 or d/dx (x^3 - 3x)" />
+          <div id="scan-latex-preview" class="live-preview hidden" style="margin-top:0.45rem;">
+            <span class="preview-tag">Rendered</span>
+            <div id="scan-latex-preview-render" class="preview-math"></div>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="scan-modal">Cancel</button>
+          <button type="button" id="btn-scan-insert-solve" class="btn btn-primary">Insert &amp; Solve Now →</button>
+        </div>
+      </div>
     </div>
   </div>
 
