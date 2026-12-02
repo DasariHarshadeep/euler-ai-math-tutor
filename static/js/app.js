@@ -257,16 +257,6 @@ function initTutorUI(closeSidebar) {
     renderPdfBanner();
   });
 
-  // ONLY after a question is solved: Community upload panel button
-  document.getElementById("btn-add-pic-panel")?.addEventListener("click", () => {
-    if (!state.activeThread) return;
-    openUploadModal({
-      problemText: state.activeThread.original_problem,
-      topic: state.activeThread.topic || "Algebra",
-      threadId: state.activeThread.id,
-    });
-  });
-
   // New problem reset
   document.getElementById("btn-new-thread")?.addEventListener("click", () => {
     state.activeThread = null;
@@ -682,7 +672,7 @@ function buildMessageCard(msg) {
   actionBar.style.paddingTop = "0.85rem";
   actionBar.innerHTML = `
     <button type="button" class="btn btn-primary btn-sm" data-card-upload-ans="1">
-      ➕ Upload Your Handwritten Answer Photo
+      ➕ Upload Your Answer Photo (Contribute to Community)
     </button>
     <button type="button" class="btn btn-outline btn-sm" data-card-practice="1">
       🎯 Generate 3 Similar Practice Questions

@@ -404,7 +404,14 @@ Return ONLY valid JSON (no markdown fences) matching this exact schema:
 
 
 def scan_math_image(image_data_url: str, source_kind: str = "photo", settings: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
-    """Extract a math equation/problem from a photo or handwriting canvas image (Gemini Vision + local fallback)."""
+    """Extract a math equation/problem from a photo or handwriting canvas image.
+
+    Tries in order:
+    1. Google Gemini Vision (`gemini-2.5-flash`) if GEMINI_API_KEY is configured
+    2. Groq Cloud Free Vision (`meta-llama/llama-4-scout-17b-16e-instruct`) if GROQ_API_KEY is configured
+    3. OpenRouter Free Vision (`google/gemini-2.0-flash-exp:free`) if OPENROUTER_API_KEY is configured
+    4. Built-in SVG vector math text reader / client-side Tesseract.js OCR trigger
+    """
     m = re.match(r"^data:(image/[a-zA-Z0-9.+\-]+);base64,(.+)$", (image_data_url or "").strip(), re.S)
     if not m:
         return {"ok": False, "error": "Invalid image format. Please upload or draw an image."}
@@ -412,22 +419,26 @@ def scan_math_image(image_data_url: str, source_kind: str = "photo", settings: O
     mime = m.group(1).lower()
     b64_data = m.group(2)
     settings = settings or {}
-    gemini_key = get_effective_gemini_key(settings)
-    model = get_provider_model("gemini", settings)
 
+    ocr_prompt = (
+        "Read the mathematics question, equation, or word problem in this image. "
+        "Return ONLY valid JSON (no markdown fences): "
+        "{\"extracted_math\": \"clean plain/LaTeX math problem ready to solve\", "
+        "\"confidence\": \"high|medium|low\", \"notes\": \"brief note\"}. "
+        "Examples of extracted_math: 'x^2 - 5x + 6 = 0', 'd/dx (x^3 - 3x)', 'integrate x^2 from 0 to 3'."
+    )
+
+    # 1. Google Gemini Free Vision
+    gemini_key = get_effective_gemini_key(settings)
     if gemini_key:
+        model = get_provider_model("gemini", settings)
         try:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={gemini_key}"
-            prompt = (
-                "Read the handwritten or printed mathematics question/equation in this image. "
-                "Return ONLY valid JSON: {\"extracted_math\": \"clean plain/LaTeX math problem ready to solve\", "
-                "\"confidence\": \"high|medium|low\", \"notes\": \"brief note if anything was ambiguous\"}."
-            )
             payload = json.dumps({
                 "contents": [{
                     "parts": [
                         {"inline_data": {"mime_type": mime, "data": b64_data}},
-                        {"text": prompt},
+                        {"text": ocr_prompt},
                     ]
                 }],
                 "generationConfig": {"temperature": 0.1},
@@ -451,6 +462,94 @@ def scan_math_image(image_data_url: str, source_kind: str = "photo", settings: O
         except Exception:
             pass
 
+    # 2. Groq Cloud Free Multimodal Vision (`meta-llama/llama-4-scout-17b-16e-instruct`)
+    groq_key = get_effective_provider_key("groq", settings)
+    if groq_key and mime in ("image/png", "image/jpeg", "image/jpg", "image/webp"):
+        try:
+            vision_msg = [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": ocr_prompt},
+                    {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64_data}"}},
+                ],
+            }]
+            payload = json.dumps({
+                "model": "meta-llama/llama-4-scout-17b-16e-instruct",
+                "messages": vision_msg,
+                "temperature": 0.1,
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                "https://api.groq.com/openai/v1/chat/completions",
+                data=payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {groq_key}",
+                    "User-Agent": "EulerAI-Math-Tutor/2.0",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                txt = data["choices"][0]["message"]["content"].strip()
+                jm = re.search(r"\{[\s\S]*\}", txt)
+                if jm:
+                    parsed = json.loads(jm.group(0))
+                    extracted = (parsed.get("extracted_math") or "").strip()
+                    if extracted:
+                        return {
+                            "ok": True,
+                            "extracted_math": extracted,
+                            "engine": "Groq Vision (Llama 4 Scout)",
+                            "confidence": parsed.get("confidence", "high"),
+                            "notes": parsed.get("notes", "Extracted via Groq Vision OCR."),
+                        }
+        except Exception:
+            pass
+
+    # 3. OpenRouter Free Multimodal Vision (`google/gemini-2.0-flash-exp:free`)
+    or_key = get_effective_provider_key("openrouter", settings)
+    if or_key and mime in ("image/png", "image/jpeg", "image/jpg", "image/webp"):
+        try:
+            vision_msg = [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": ocr_prompt},
+                    {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64_data}"}},
+                ],
+            }]
+            payload = json.dumps({
+                "model": "google/gemini-2.0-flash-exp:free",
+                "messages": vision_msg,
+                "temperature": 0.1,
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                "https://openrouter.ai/api/v1/chat/completions",
+                data=payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {or_key}",
+                    "HTTP-Referer": "https://euler-ai-math-tutor.onrender.com",
+                    "X-Title": "EulerAI Math Tutor",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=22) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                txt = data["choices"][0]["message"]["content"].strip()
+                jm = re.search(r"\{[\s\S]*\}", txt)
+                if jm:
+                    parsed = json.loads(jm.group(0))
+                    extracted = (parsed.get("extracted_math") or "").strip()
+                    if extracted:
+                        return {
+                            "ok": True,
+                            "extracted_math": extracted,
+                            "engine": "OpenRouter Vision (Gemini 2.0 Flash Free)",
+                            "confidence": parsed.get("confidence", "high"),
+                            "notes": parsed.get("notes", "Extracted via OpenRouter Vision OCR."),
+                        }
+        except Exception:
+            pass
+
+    # 4. Built-in SVG vector math text reader
     if mime == "image/svg+xml":
         try:
             import base64
@@ -473,12 +572,13 @@ def scan_math_image(image_data_url: str, source_kind: str = "photo", settings: O
     return {
         "ok": True,
         "extracted_math": "",
+        "use_client_ocr": True,
         "needs_confirmation": True,
-        "engine": "Offline Guided Scanner",
+        "engine": "Browser OCR Fallback",
         "confidence": "manual_confirm",
         "notes": (
-            "Image captured! Paste a 100% free Google Gemini API key in Admin Console → AI Engine & Free Keys "
-            "to enable automatic photo/handwriting OCR, or verify/type your equation below and click 'Insert & Solve Now'."
+            "Running local browser OCR... (Tip: paste a free Gemini, Groq, or OpenRouter API key in "
+            "Admin Console → AI Engine & Free Keys for instant handwritten math Vision AI!)"
         ),
     }
 

@@ -6,7 +6,7 @@
   <title>EulerAI — AI Math Tutor & Community Knowledge App</title>
   <link rel="preconnect" href="https://cdn.jsdelivr.net" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
-  <link rel="stylesheet" href="/css/styles.css" />
+  <link rel="stylesheet" href="/css/styles.css?v=3" />
   <script>
     (function () {
       var t = localStorage.getItem("eulerai_theme") || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
@@ -278,14 +278,21 @@
       <main class="main-stage">
         <!-- ================= VIEW 1: AI MATH TUTOR ================= -->
         <section id="view-tutor" class="stage-view active">
-          <!-- Smart Search & Input Bar (Question-Asking Tools ONLY) -->
+          <!-- Smart Search & Input Bar (Question-Asking Buttons ONLY — NEVER Community Upload!) -->
           <div class="solver-bar-card">
             <form id="form-solve" class="solver-input-row">
+              <button type="button" id="btn-scan-question" class="search-action-btn scan-action-btn" title="Take or upload a photo of a math question to OCR &amp; solve step-by-step">
+                📷 Scan Question
+              </button>
+              <label class="search-action-btn pdf-action-btn" title="Upload a PDF worksheet or exam and solve questions strictly one-by-one">
+                📄 Upload PDF
+                <input id="pdf-upload-input" type="file" accept="application/pdf,.pdf" class="sr-only" />
+              </label>
               <input
                 id="math-search-input"
                 type="text"
                 class="solver-input"
-                placeholder="Type, speak, scan a question, or upload a PDF worksheet: x^2 - 5x + 6 = 0, d/dx(sin(x)*x^2), z = x^2 - y^2..."
+                placeholder="Type a math problem, or click 📷 Scan Question / 📄 Upload PDF..."
                 autocomplete="off"
               />
               <button type="button" id="btn-voice-search" class="icon-btn" title="Voice Input — Speak your math question">
@@ -296,17 +303,6 @@
               </button>
               <button type="submit" class="btn btn-primary solver-submit">Solve</button>
             </form>
-
-            <!-- Dedicated Question-Input Strip (NO upload-answer '+' button before a question is asked!) -->
-            <div class="solver-tools-strip">
-              <label class="tool-chip tool-pdf" title="Upload a PDF worksheet or exam and solve questions strictly one-by-one">
-                📄 Upload PDF
-                <input id="pdf-upload-input" type="file" accept="application/pdf,.pdf" class="sr-only" />
-              </label>
-              <button type="button" id="btn-scan-question" class="tool-chip tool-scan" title="Take/upload a photo of a math question or draw on the scratchpad to solve">
-                📷 Scan Question
-              </button>
-            </div>
 
             <!-- Live LaTeX / KaTeX Preview -->
             <div id="live-math-preview" class="live-preview hidden">
@@ -394,9 +390,6 @@
                   <h3>📸 Community Contributed Solutions</h3>
                   <p class="muted small">Handwritten notes &amp; worked answers shared by learners for this exact question.</p>
                 </div>
-                <button type="button" id="btn-add-pic-panel" class="btn btn-primary btn-sm">
-                  ➕ Upload Your Handwritten Answer Photo
-                </button>
               </div>
               <div id="thread-community-grid" class="community-grid"></div>
             </section>
@@ -636,6 +629,6 @@
   <div id="toast-container" class="toast-container"></div>
 
   <!-- Modular ES6 Frontend Scripts -->
-  <script type="module" src="/js/app.js"></script>
+  <script type="module" src="/js/app.js?v=3"></script>
 </body>
 </html>

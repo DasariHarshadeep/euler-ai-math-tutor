@@ -41,7 +41,7 @@ export function renderCommunityCards(containerEl, solutions, currentUser, { onCh
   if (!solutions || solutions.length === 0) {
     containerEl.innerHTML = `
       <div class="empty-mini" style="grid-column:1/-1;padding:1.25rem;text-align:center;border:1px dashed var(--border-strong);border-radius:12px;">
-        No community pictures shared for this problem yet. Click <strong>+ Contribute Picture</strong> to upload your handwritten solution and help future learners!
+        No community answer photos shared for this question yet. Click <strong>➕ Upload Your Answer Photo (Contribute to Community)</strong> at the bottom of the solved Answer Card above to share yours!
       </div>
     `;
     return;

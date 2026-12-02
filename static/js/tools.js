@@ -241,6 +241,36 @@ export async function downloadSolutionAsPdf(thread, messages) {
 // ===========================================================================
 // 3. SNAP-TO-SOLVE MODAL (PHOTO SCAN + HANDWRITING SCRATCHPAD CANVAS)
 // ===========================================================================
+// Lazy-load Tesseract.js in the browser ONLY when no cloud Vision API key is configured yet
+let _tesseractPromise = null;
+function loadTesseract() {
+  if (window.Tesseract) return Promise.resolve(window.Tesseract);
+  if (_tesseractPromise) return _tesseractPromise;
+  _tesseractPromise = new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";
+    s.onload = () => resolve(window.Tesseract);
+    s.onerror = () => reject(new Error("Could not load browser OCR library."));
+    document.head.appendChild(s);
+  });
+  return _tesseractPromise;
+}
+
+function cleanOcrMathText(raw) {
+  let s = String(raw || "")
+    .replace(/\r?\n+/g, " ")
+    .replace(/[—–−]/g, "-")
+    .replace(/[×✕]/g, "*")
+    .replace(/÷/g, "/")
+    .replace(/²/g, "^2")
+    .replace(/³/g, "^3")
+    .replace(/\s+/g, " ")
+    .trim();
+  // Strip noisy leading bullet/question numbers like "1)" or "Q1."
+  s = s.replace(/^(?:Q\.?\s*\d+[\).:\-]?\s*|\d+[\).]\s+)/i, "").trim();
+  return s;
+}
+
 export function initScanModal(onSolveExtracted) {
   const modal = document.getElementById("scan-modal");
   const extractedInput = document.getElementById("scan-extracted-input");
@@ -264,7 +294,7 @@ export function initScanModal(onSolveExtracted) {
   };
   extractedInput?.addEventListener("input", updatePreview);
 
-  // Open modal button
+  // Open modal button in search bar
   document.getElementById("btn-scan-question")?.addEventListener("click", () => {
     modal?.classList.remove("hidden");
     initCanvasBlank();
@@ -279,53 +309,79 @@ export function initScanModal(onSolveExtracted) {
     });
   });
 
-  // Photo / Camera file handlers
-  const handlePhotoFile = (file) => {
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      pendingPhotoDataUrl = reader.result;
-      document.getElementById("scan-photo-preview").src = pendingPhotoDataUrl;
-      document.getElementById("scan-photo-preview-wrap").classList.remove("hidden");
-      statusNote.textContent = "Photo ready! Click 'Extract Equation from Photo' to scan it.";
-    };
-    reader.readAsDataURL(file);
-  };
-  document.getElementById("scan-camera-input")?.addEventListener("change", (e) => handlePhotoFile(e.target.files?.[0]));
-  document.getElementById("scan-file-input")?.addEventListener("change", (e) => handlePhotoFile(e.target.files?.[0]));
-
-  const runScanRequest = async (imageData, sourceKind, btnEl) => {
+  const runScanAndAutoSolve = async (imageData, sourceKind, btnEl = null) => {
     if (!imageData) {
       showToast("Please upload a photo or draw an equation first.", "error");
       return;
     }
-    const origLabel = btnEl.textContent;
-    btnEl.disabled = true;
-    btnEl.textContent = "Scanning...";
+    const origLabel = btnEl ? btnEl.textContent : "";
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = "Reading math...";
+    }
+    statusNote.textContent = "Reading math question from image (Vision AI / OCR)...";
+    showToast("Scanning math question from image...", "info", 2600);
+
     try {
       const res = await apiRequest("/api/tutor/scan", {
         method: "POST",
         body: { image_data: imageData, source_kind: sourceKind },
       });
-      statusNote.textContent = `[${res.engine}] ${res.notes || "Review the extracted math below."}`;
-      if (res.extracted_math) {
-        extractedInput.value = res.extracted_math;
-        updatePreview();
-        showToast("Math expression extracted! Review and click 'Insert & Solve Now'.", "success");
-      } else {
-        extractedInput.focus();
-        showToast("Captured! Confirm or type your equation in the box below.", "info", 4200);
+
+      let extracted = (res.extracted_math || "").trim();
+
+      // If no cloud Vision API key is set yet, run client-side Tesseract.js OCR automatically!
+      if (!extracted && res.use_client_ocr) {
+        statusNote.textContent = "Running built-in browser OCR on your image...";
+        try {
+          const Tesseract = await loadTesseract();
+          const ocrResult = await Tesseract.recognize(imageData, "eng");
+          extracted = cleanOcrMathText(ocrResult?.data?.text || "");
+        } catch {
+          // fallback to manual confirm below
+        }
       }
+
+      if (extracted) {
+        extractedInput.value = extracted;
+        updatePreview();
+        modal?.classList.add("hidden");
+        showToast(`Scanned: "${extracted}" — solving step-by-step now!`, "success", 3600);
+        if (onSolveExtracted) await onSolveExtracted(extracted);
+        return;
+      }
+
+      statusNote.textContent = res.notes || "Could not read clear text automatically — type or verify your equation below and click Solve.";
+      extractedInput.focus();
+      showToast("Please confirm or type the equation from your image below.", "info", 4000);
     } catch (err) {
       showToast(err.message, "error");
     } finally {
-      btnEl.disabled = false;
-      btnEl.textContent = origLabel;
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.textContent = origLabel;
+      }
     }
   };
 
+  // Photo / Camera file handlers -> IMMEDIATELY scan & solve step-by-step!
+  const handlePhotoFile = (file, inputEl) => {
+    if (!file) return;
+    if (inputEl) inputEl.value = "";
+    const reader = new FileReader();
+    reader.onload = () => {
+      pendingPhotoDataUrl = reader.result;
+      document.getElementById("scan-photo-preview").src = pendingPhotoDataUrl;
+      document.getElementById("scan-photo-preview-wrap").classList.remove("hidden");
+      runScanAndAutoSolve(pendingPhotoDataUrl, "photo", document.getElementById("btn-run-photo-ocr"));
+    };
+    reader.readAsDataURL(file);
+  };
+  document.getElementById("scan-camera-input")?.addEventListener("change", (e) => handlePhotoFile(e.target.files?.[0], e.target));
+  document.getElementById("scan-file-input")?.addEventListener("change", (e) => handlePhotoFile(e.target.files?.[0], e.target));
+
   document.getElementById("btn-run-photo-ocr")?.addEventListener("click", (e) => {
-    runScanRequest(pendingPhotoDataUrl, "photo", e.currentTarget);
+    runScanAndAutoSolve(pendingPhotoDataUrl, "photo", e.currentTarget);
   });
 
   // Handwriting Scratchpad Canvas
@@ -404,7 +460,7 @@ export function initScanModal(onSolveExtracted) {
 
   document.getElementById("btn-run-canvas-ocr")?.addEventListener("click", (e) => {
     if (!canvas) return;
-    runScanRequest(canvas.toDataURL("image/png"), "handwriting_canvas", e.currentTarget);
+    runScanAndAutoSolve(canvas.toDataURL("image/png"), "handwriting_canvas", e.currentTarget);
   });
 
   // Insert & Solve CTA

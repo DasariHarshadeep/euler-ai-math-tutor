@@ -1100,3 +1100,51 @@ code {
   border-top: 1px solid var(--border);
   padding-top: 0.75rem;
 }
+
+
+/* Search Bar Dedicated Question-Input Buttons (Scan Question + Upload PDF) */
+.solver-input-row {
+  flex-wrap: wrap;
+}
+.search-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  padding: 0.56rem 0.82rem;
+  border-radius: 10px;
+  font-size: 0.83rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+  border: 1.5px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--text);
+}
+.scan-action-btn {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: var(--emerald-soft);
+  color: var(--emerald);
+}
+.scan-action-btn:hover {
+  background: var(--emerald);
+  color: #ffffff;
+}
+.pdf-action-btn {
+  border-color: rgba(79, 70, 229, 0.4);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.pdf-action-btn:hover {
+  background: var(--accent);
+  color: #ffffff;
+}
+@media (max-width: 720px) {
+  .solver-input {
+    min-width: 100%;
+    order: -1;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 0.6rem;
+    margin-bottom: 0.25rem;
+  }
+}

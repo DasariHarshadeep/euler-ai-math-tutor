@@ -442,10 +442,15 @@ class EulerAIE2ETests(unittest.TestCase):
         self.assertIn("1234", sres["settings"]["groq_api_key_masked"])
         self.assertIn("5678", sres["settings"]["openrouter_api_key_masked"])
 
-        # Verify top search bar in index.html has NO upload-answer '+' button before a question is asked
+        # Verify top search bar in index.html has Scan Question + Upload PDF and ZERO community upload buttons
         index_html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        self.assertIn("btn-scan-question", index_html)
+        self.assertIn("pdf-upload-input", index_html)
         self.assertNotIn("btn-add-pic-search", index_html)
         self.assertNotIn("btn-share-solution-strip", index_html)
+        self.assertNotIn("btn-add-pic-panel", index_html)
+        app_js = (STATIC_DIR / "js" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("➕ Upload Your Answer Photo (Contribute to Community)", app_js)
 
         # Clean up keys back to builtin mode
         st, cres = self.req("PATCH", "/api/admin/settings", {
