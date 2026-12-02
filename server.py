@@ -54,12 +54,15 @@ from app.routes_external import (
     handle_external_solve,
 )
 from app.routes_pdf import (
+    handle_pdf_get_session,
     handle_pdf_list_sessions,
     handle_pdf_navigate,
     handle_pdf_upload,
 )
 from app.routes_tutor import (
+    handle_check_rough_work,
     handle_delete_thread,
+    handle_explain_step,
     handle_followup_message,
     handle_generate_practice,
     handle_get_thread,
@@ -225,11 +228,22 @@ class EulerRequestHandler(BaseHTTPRequestHandler):
         if m and method == "POST":
             return handle_generate_practice(user, int(m.group(1)))
 
+        m = re.match(r"^/api/tutor/threads/(\d+)/explain-step$", path)
+        if m and method == "POST":
+            return handle_explain_step(user, int(m.group(1)), body)
+
+        m = re.match(r"^/api/tutor/threads/(\d+)/check-work$", path)
+        if m and method == "POST":
+            return handle_check_rough_work(user, int(m.group(1)), body)
+
         # ---- PDF Worksheet One-by-One Guided Solver ----
         if method == "POST" and path == "/api/pdf/upload":
             return handle_pdf_upload(user, body)
         if method == "GET" and path == "/api/pdf/sessions":
             return handle_pdf_list_sessions(user)
+        m = re.match(r"^/api/pdf/sessions/(\d+)$", path)
+        if m and method == "GET":
+            return handle_pdf_get_session(user, int(m.group(1)))
         m = re.match(r"^/api/pdf/sessions/(\d+)/navigate$", path)
         if m and method == "POST":
             return handle_pdf_navigate(user, int(m.group(1)), body)

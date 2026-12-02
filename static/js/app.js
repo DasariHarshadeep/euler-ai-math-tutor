@@ -1,11 +1,13 @@
 /**
- * EulerAI Math Tutor & Community Knowledge App — Main Application Controller (V2).
+ * EulerAI Math Tutor & Community Knowledge App — Main Application Controller (V3).
  * Integrates:
- * - PDF Upload & Strict One-by-One Guided Question Solver
- * - Zero-Prior-Knowledge Deep Concept Tutor + Exam Full-Marks Format + Hint-by-Hint Mode
+ * - Clean Search Bar (`📷 Scan Question` auto-OCR-and-solve + `📄 Upload PDF` strict 1-by-1)
+ * - Clean Left Sidebar (`Saved Threads` + `Resumable PDF Progress` — zero clutter)
+ * - Zero-Prior-Knowledge `🧰 Formulas & Concepts Used` box BEFORE Step 1
+ * - `❓ Why this step?` button on every individual step
+ * - `🔍 Check My Rough Work` photo/text mistake finder
+ * - `➕ Add Your Answer Photo (Share with Community)` strictly inside solved Answer Cards
  * - Interactive 2D / 3D / Complex Graphs with live Parameter Sliders
- * - Snap-to-Solve (Photo OCR + Handwriting Canvas), Voice I/O, Practice Quiz & PDF Export
- * - Community Contributed Solutions (Upvotes + Admin/Sub-Admin Verified Badge)
  */
 import {
   apiRequest,
@@ -31,7 +33,9 @@ import { inputToPreviewLatex, renderLatex, renderTutorMarkdown } from "./math-re
 import {
   attachVoiceInput,
   downloadSolutionAsPdf,
+  initCheckWorkModal,
   initScanModal,
+  openCheckWorkModal,
   toggleSpeakTutor,
 } from "./tools.js";
 
@@ -39,6 +43,7 @@ const state = {
   user: null,
   activeView: "tutor",
   threads: [],
+  pdfSessions: [],
   activeThread: null,
   activeMessages: [],
   activeCommunity: [],
@@ -56,14 +61,12 @@ async function bootstrap() {
   document.getElementById("app-theme-toggle")?.addEventListener("click", toggleTheme);
   window.addEventListener("euler:theme-changed", () => rerenderAllGraphsForTheme());
 
-  // Close modals
   document.querySelectorAll("[data-close-modal]").forEach((el) => {
     el.addEventListener("click", () => {
       document.getElementById(el.dataset.closeModal)?.classList.add("hidden");
     });
   });
 
-  // Mobile sidebar drawer
   const sidebar = document.getElementById("sidebar");
   const backdrop = document.getElementById("sidebar-backdrop");
   const closeSidebar = () => {
@@ -76,7 +79,6 @@ async function bootstrap() {
   });
   backdrop?.addEventListener("click", closeSidebar);
 
-  // Navigation tabs
   document.querySelectorAll(".nav-tab").forEach((tab) => {
     tab.addEventListener("click", () => {
       switchView(tab.dataset.view);
@@ -84,7 +86,6 @@ async function bootstrap() {
     });
   });
 
-  // Sign out
   document.getElementById("btn-logout")?.addEventListener("click", () => {
     setToken("");
     state.user = null;
@@ -95,7 +96,6 @@ async function bootstrap() {
     showToast("Signed out cleanly.", "info");
   });
 
-  // Wire sub-modules
   initAuth(onUserAuthenticated);
   initCommunityHandlers(
     () => state.user,
@@ -108,9 +108,9 @@ async function bootstrap() {
     () => state.user,
     (settings) => applyAppSettings(settings)
   );
+  initCheckWorkModal(() => state.activeThread);
   initTutorUI(closeSidebar);
 
-  // Restore session if token exists
   if (getToken()) {
     try {
       const res = await apiRequest("/api/auth/me");
@@ -159,7 +159,7 @@ async function onUserAuthenticated(user) {
   }
 
   switchView("tutor");
-  await loadThreadList();
+  await Promise.all([loadThreadList(), loadPdfSessions()]);
 }
 
 function switchView(viewName) {
@@ -171,7 +171,7 @@ function switchView(viewName) {
 }
 
 // ===========================================================================
-// TUTOR WORKSPACE, PDF ONE-BY-ONE, SNAP-TO-SOLVE, VOICE, PRACTICE & PDF EXPORT
+// TUTOR WORKSPACE, SCAN QUESTION, 1-BY-1 PDF, WHY-STEP & CHECK ROUGH WORK
 // ===========================================================================
 function initTutorUI(closeSidebar) {
   const searchInput = document.getElementById("math-search-input");
@@ -203,11 +203,10 @@ function initTutorUI(closeSidebar) {
     kbEl.classList.toggle("hidden");
   });
 
-  // Voice Input (Search Bar & Follow-up Bar)
   attachVoiceInput(document.getElementById("btn-voice-search"), searchInput, { convertMath: true });
   attachVoiceInput(document.getElementById("btn-voice-followup"), followupInput, { convertMath: false });
 
-  // Snap-to-Solve Modal (Photo OCR + Handwriting Canvas)
+  // Scan Question -> OCR/Vision -> Fills search bar & IMMEDIATELY SOLVES
   initScanModal(async (extractedExpr) => {
     searchInput.value = extractedExpr;
     updateLivePreview();
@@ -215,7 +214,7 @@ function initTutorUI(closeSidebar) {
     await solveProblem(extractedExpr);
   });
 
-  // PDF Upload Worksheet / Exam -> Strict One-by-One Guided Solver
+  // PDF Upload -> Strict One-by-One Guided Solver (Question 1 of N first)
   document.getElementById("pdf-upload-input")?.addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     e.target.value = "";
@@ -240,8 +239,8 @@ function initTutorUI(closeSidebar) {
         updateLivePreview();
         renderPdfBanner();
         renderActiveThread();
-        await loadThreadList();
-        showToast(`Extracted ${res.session.total_questions} questions! Solving Question 1 of ${res.session.total_questions} first.`, "success", 4200);
+        await Promise.all([loadThreadList(), loadPdfSessions()]);
+        showToast(`Extracted ${res.session.total_questions} questions! Showing Question 1 of ${res.session.total_questions} first.`, "success", 4200);
       } catch (err) {
         showToast(err.message, "error", 5000);
       }
@@ -249,15 +248,14 @@ function initTutorUI(closeSidebar) {
     reader.readAsDataURL(file);
   });
 
-  // PDF Navigation Buttons
   document.getElementById("btn-pdf-prev")?.addEventListener("click", () => navigatePdfSession("prev"));
   document.getElementById("btn-pdf-next")?.addEventListener("click", () => navigatePdfSession("next"));
   document.getElementById("btn-pdf-close")?.addEventListener("click", () => {
     state.activePdfSession = null;
     renderPdfBanner();
+    renderSidebarPdfSessions();
   });
 
-  // New problem reset
   document.getElementById("btn-new-thread")?.addEventListener("click", () => {
     state.activeThread = null;
     state.activePdfSession = null;
@@ -269,11 +267,11 @@ function initTutorUI(closeSidebar) {
     liveWrap.classList.add("hidden");
     switchView("tutor");
     renderSidebarThreads();
+    renderSidebarPdfSessions();
     searchInput.focus();
     closeSidebar();
   });
 
-  // Solve form submit
   document.getElementById("form-solve")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const problem = searchInput.value.trim();
@@ -281,7 +279,7 @@ function initTutorUI(closeSidebar) {
     await solveProblem(problem);
   });
 
-  // Example pills & quick cards
+  // Welcome state quick cards (only in empty center state, NOT cluttering sidebar)
   document.querySelectorAll("[data-example]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const ex = btn.dataset.example;
@@ -293,14 +291,12 @@ function initTutorUI(closeSidebar) {
     });
   });
 
-  // Thread history search
   let histTimer = null;
   document.getElementById("thread-search-input")?.addEventListener("input", (e) => {
     clearTimeout(histTimer);
     histTimer = setTimeout(() => loadThreadList(e.target.value.trim()), 240);
   });
 
-  // Follow-up suggestions & composer
   document.querySelectorAll("[data-followup]").forEach((chip) => {
     chip.addEventListener("click", () => {
       if (!state.activeThread) return;
@@ -335,7 +331,7 @@ function renderPdfBanner() {
   const nextBtn = document.getElementById("btn-pdf-next");
   prevBtn.disabled = !s.has_prev;
   nextBtn.disabled = !s.has_next;
-  nextBtn.textContent = s.has_next ? `Next Question (Question ${s.current_number + 1} →)` : "✓ Final Question";
+  nextBtn.textContent = s.has_next ? `Next Question →` : "✓ Final Question";
 
   const pillsHost = document.getElementById("pdf-queue-pills");
   pillsHost.innerHTML = "";
@@ -370,11 +366,58 @@ async function navigatePdfSession(action, index = null) {
     document.getElementById("math-search-input").value = res.session.current_question;
     renderPdfBanner();
     renderActiveThread();
-    await loadThreadList();
+    await Promise.all([loadThreadList(), loadPdfSessions()]);
   } catch (err) {
     showToast(err.message, "error");
     renderPdfBanner();
   }
+}
+
+async function loadPdfSessions() {
+  try {
+    const res = await apiRequest("/api/pdf/sessions");
+    state.pdfSessions = res.sessions || [];
+    renderSidebarPdfSessions();
+  } catch {
+    // ignore
+  }
+}
+
+function renderSidebarPdfSessions() {
+  const host = document.getElementById("pdf-session-list");
+  if (!host) return;
+  if (!state.pdfSessions.length) {
+    host.innerHTML = `<div class="empty-mini">Upload a PDF worksheet to track progress here.</div>`;
+    return;
+  }
+  host.innerHTML = "";
+  state.pdfSessions.forEach((s) => {
+    const item = document.createElement("div");
+    item.className = `thread-item ${state.activePdfSession?.id === s.id ? "active" : ""}`;
+    item.innerHTML = `
+      <div class="thread-item-main">
+        <div class="thread-item-title">📄 ${escapeHtml(s.filename)}</div>
+        <div class="thread-item-topic">Question ${s.current_number} of ${s.total_questions} (${s.solved_indices.length}/${s.total_questions} solved)</div>
+      </div>
+    `;
+    item.addEventListener("click", async () => {
+      try {
+        const res = await apiRequest(`/api/pdf/sessions/${s.id}`);
+        state.activePdfSession = res.session;
+        state.activeThread = res.thread;
+        state.activeMessages = res.messages;
+        state.activeCommunity = res.community_solutions || [];
+        document.getElementById("math-search-input").value = res.session.current_question;
+        switchView("tutor");
+        renderPdfBanner();
+        renderActiveThread();
+        renderSidebarPdfSessions();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+    host.appendChild(item);
+  });
 }
 
 async function solveProblem(problem) {
@@ -512,7 +555,6 @@ function buildMessageCard(msg) {
 
   const headerHtml = `<div class="msg-sender">🤖 EulerAI Tutor ${aiEngineTag}</div>`;
 
-  // Simple follow-up message (no full 3-mode breakdown)
   if (!hasModes) {
     let html = `${headerHtml}<div class="msg-text">${renderTutorMarkdown(msg.content)}</div>`;
     if (msg.latex) {
@@ -535,15 +577,15 @@ function buildMessageCard(msg) {
     return card;
   }
 
-  // Full 3-Mode Zero-Prior-Knowledge Solution Card!
-  const conceptHtml = concept
+  // AT THE TOP OF EVERY SOLUTION (BEFORE STEP 1): "🧰 Formulas & Concepts Used" box!
+  const formulasBoxHtml = concept
     ? `
       <div class="concept-primer">
         <div class="concept-primer-head">
-          <h4>🧭 Concept &amp; Tool Primer: ${escapeHtml(concept.concept_name || "")}</h4>
+          <h4>🧰 Formulas &amp; Concepts Used — ${escapeHtml(concept.concept_name || "")}</h4>
         </div>
         <p>${renderTutorMarkdown(concept.plain_english || "")}</p>
-        <p><strong>Why it applies here:</strong> ${renderTutorMarkdown(concept.why_it_applies || "")}</p>
+        <p><strong>Why we use this formula here:</strong> ${renderTutorMarkdown(concept.why_it_applies || "")}</p>
         ${concept.governing_formula ? `<div class="step-math" style="margin:0.5rem 0 0;">${renderLatex(concept.governing_formula, true)}</div>` : ""}
         ${
           concept.symbols_legend?.length
@@ -568,10 +610,11 @@ function buildMessageCard(msg) {
           <span class="step-num">${idx + 1}</span>
           <span class="step-title">${escapeHtml(st.title)}</span>
           ${st.tool_used ? `<span class="step-tool-badge">${escapeHtml(st.tool_used)}</span>` : ""}
+          <button type="button" class="why-step-btn" data-why-step="${idx}">❓ Why this step?</button>
         </div>
         <p class="step-expl">${renderTutorMarkdown(st.explanation)}</p>
-        ${st.why_detail && st.why_detail !== st.explanation ? `<div class="step-why">${renderTutorMarkdown(st.why_detail)}</div>` : ""}
         ${st.latex ? `<div class="step-math">${renderLatex(st.latex, true)}</div>` : ""}
+        <div class="step-why hidden" data-why-box="${idx}"></div>
       </div>`
     )
     .join("");
@@ -599,19 +642,19 @@ function buildMessageCard(msg) {
       <button type="button" class="mode-tab" data-mode="hints">💡 Hint-by-Hint Mode</button>
     </div>
 
-    <!-- Mode 1: Deep Concept Tutor (Default) -->
+    <!-- Mode 1: Deep Concept Tutor (Default — Formulas & Concepts Used BEFORE Step 1!) -->
     <div class="mode-pane active" data-pane="deep">
-      <div class="msg-text">${renderTutorMarkdown(msg.content)}</div>
+      ${formulasBoxHtml}
+      <div class="steps-list">${deepStepsHtml}</div>
       ${
         msg.latex
-          ? `<div class="final-answer-box">
-              <div class="final-answer-label">Final Result</div>
+          ? `<div class="final-answer-box" style="margin-top:1rem;">
+              <div class="final-answer-label">Final Answer</div>
               <div class="final-answer-math">${renderLatex(msg.latex, true)}</div>
+              <div class="small muted" style="margin-top:0.35rem;">${renderTutorMarkdown(msg.content)}</div>
             </div>`
-          : ""
+          : `<div class="msg-text" style="margin-top:0.75rem;">${renderTutorMarkdown(msg.content)}</div>`
       }
-      ${conceptHtml}
-      <div class="steps-list">${deepStepsHtml}</div>
     </div>
 
     <!-- Mode 2: Exam Full-Marks Steps -->
@@ -640,6 +683,39 @@ function buildMessageCard(msg) {
     btn.addEventListener("click", () => switchMode(btn.dataset.mode));
   });
 
+  // Wire "❓ Why this step?" buttons on every individual step
+  card.querySelectorAll("[data-why-step]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const idx = Number(btn.dataset.whyStep);
+      const whyBox = card.querySelector(`[data-why-box="${idx}"]`);
+      if (!whyBox) return;
+      if (!whyBox.classList.contains("hidden")) {
+        whyBox.classList.add("hidden");
+        return;
+      }
+      if (whyBox.dataset.loaded === "1") {
+        whyBox.classList.remove("hidden");
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = "Explaining...";
+      try {
+        const res = await apiRequest(`/api/tutor/threads/${msg.thread_id}/explain-step`, {
+          method: "POST",
+          body: { step_index: idx },
+        });
+        whyBox.innerHTML = renderTutorMarkdown(res.explanation || "");
+        whyBox.dataset.loaded = "1";
+        whyBox.classList.remove("hidden");
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "❓ Why this step?";
+      }
+    });
+  });
+
   // Wire progressive Hint-by-Hint reveal
   let revealedCount = 0;
   const hintsStack = card.querySelector("[data-hints-stack]");
@@ -665,14 +741,17 @@ function buildMessageCard(msg) {
   // Dynamic 2D / 3D / Complex Graph + Interactive Parameter Sliders
   if (msg.graph) appendGraphBlock(card, msg.graph);
 
-  // Answer Card Action Bar (ONLY shown inside solved Answer Card — NEVER in top search bar!)
+  // Solved Answer Card Action Bar (ONLY shown inside solved Answer Card — NEVER in top search bar!)
   const actionBar = document.createElement("div");
   actionBar.className = "solution-action-bar";
   actionBar.style.borderTop = "1px solid var(--border)";
   actionBar.style.paddingTop = "0.85rem";
   actionBar.innerHTML = `
     <button type="button" class="btn btn-primary btn-sm" data-card-upload-ans="1">
-      ➕ Upload Your Answer Photo (Contribute to Community)
+      ➕ Add Your Answer Photo (Share with Community)
+    </button>
+    <button type="button" class="btn btn-amber btn-sm" data-card-check-work="1">
+      🔍 Check My Rough Work
     </button>
     <button type="button" class="btn btn-outline btn-sm" data-card-practice="1">
       🎯 Generate 3 Similar Practice Questions
@@ -691,6 +770,9 @@ function buildMessageCard(msg) {
       topic: state.activeThread.topic || "Algebra",
       threadId: state.activeThread.id,
     });
+  });
+  actionBar.querySelector("[data-card-check-work]")?.addEventListener("click", () => {
+    openCheckWorkModal();
   });
   actionBar.querySelector("[data-card-practice]")?.addEventListener("click", async (e) => {
     if (!state.activeThread) return;
@@ -768,7 +850,7 @@ function renderPracticeQuiz(problems, topic) {
   panel.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
       <div>
-        <h3 style="margin:0;font-size:1rem;">🎯 3 Similar Practice Problems (${escapeHtml(topic)})</h3>
+        <h3 style="margin:0;font-size:1rem;">🎯 3 Similar Practice Questions (${escapeHtml(topic)})</h3>
         <p class="muted small" style="margin:0.15rem 0 0;">Test your understanding! Try each problem before revealing the verified answer.</p>
       </div>
       <button type="button" class="icon-btn" id="btn-close-practice">✕</button>
@@ -823,7 +905,6 @@ async function sendFollowup(message) {
       method: "POST",
       body: { message },
     });
-    // Support typing "next" / "prev" in chat to advance PDF worksheet strictly one-by-one!
     if (res.pdf_nav_action) {
       if (state.activePdfSession) {
         await navigatePdfSession(res.pdf_nav_action);

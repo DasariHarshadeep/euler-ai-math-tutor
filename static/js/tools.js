@@ -5,7 +5,7 @@
  * 3. Download Solution as formatted PDF sheet
  */
 import { apiRequest, escapeHtml, showToast } from "./api.js";
-import { inputToPreviewLatex, renderLatex } from "./math-render.js";
+import { inputToPreviewLatex, renderLatex, renderTutorMarkdown } from "./math-render.js";
 
 // ===========================================================================
 // 1. VOICE INPUT & READ ALOUD (WEB SPEECH API)
@@ -473,5 +473,93 @@ export function initScanModal(onSolveExtracted) {
     }
     modal?.classList.add("hidden");
     if (onSolveExtracted) onSolveExtracted(expr);
+  });
+}
+
+
+// ===========================================================================
+// 4. CHECK MY ROUGH WORK (PHOTO / TEXT MISTAKE FINDER)
+// ===========================================================================
+let _roughWorkImageData = "";
+
+export function openCheckWorkModal() {
+  _roughWorkImageData = "";
+  const modal = document.getElementById("check-work-modal");
+  document.getElementById("check-work-textarea").value = "";
+  document.getElementById("check-work-preview-wrap")?.classList.add("hidden");
+  const resBox = document.getElementById("check-work-result");
+  if (resBox) {
+    resBox.innerHTML = "";
+    resBox.classList.add("hidden");
+  }
+  modal?.classList.remove("hidden");
+  document.getElementById("check-work-textarea")?.focus();
+}
+
+export function initCheckWorkModal(getActiveThread) {
+  const handleImg = (file, inp) => {
+    if (!file) return;
+    if (inp) inp.value = "";
+    const reader = new FileReader();
+    reader.onload = () => {
+      _roughWorkImageData = reader.result;
+      document.getElementById("check-work-preview-img").src = _roughWorkImageData;
+      document.getElementById("check-work-preview-wrap").classList.remove("hidden");
+    };
+    reader.readAsDataURL(file);
+  };
+
+  document.getElementById("check-work-camera")?.addEventListener("change", (e) => handleImg(e.target.files?.[0], e.target));
+  document.getElementById("check-work-file")?.addEventListener("change", (e) => handleImg(e.target.files?.[0], e.target));
+  document.getElementById("btn-clear-check-work-img")?.addEventListener("click", () => {
+    _roughWorkImageData = "";
+    document.getElementById("check-work-preview-wrap")?.classList.add("hidden");
+  });
+
+  document.getElementById("form-check-work")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const thread = getActiveThread();
+    if (!thread) return;
+
+    const btn = document.getElementById("btn-submit-check-work");
+    const resBox = document.getElementById("check-work-result");
+    let workText = document.getElementById("check-work-textarea")?.value.trim() || "";
+
+    btn.disabled = true;
+    btn.textContent = "Analyzing steps...";
+    try {
+      // If photo attached and no text yet, also try browser OCR fallback if server has no Vision key
+      const res = await apiRequest(`/api/tutor/threads/${thread.id}/check-work`, {
+        method: "POST",
+        body: { work_text: workText, image_data: _roughWorkImageData },
+      });
+      resBox.innerHTML = renderTutorMarkdown(res.feedback || "");
+      resBox.classList.remove("hidden");
+      showToast("Rough work checked!", "success");
+    } catch (err) {
+      if (_roughWorkImageData && !workText) {
+        try {
+          const Tesseract = await loadTesseract();
+          const ocr = await Tesseract.recognize(_roughWorkImageData, "eng");
+          workText = cleanOcrMathText(ocr?.data?.text || "");
+          if (workText) {
+            document.getElementById("check-work-textarea").value = workText;
+            const retry = await apiRequest(`/api/tutor/threads/${thread.id}/check-work`, {
+              method: "POST",
+              body: { work_text: workText, image_data: "" },
+            });
+            resBox.innerHTML = renderTutorMarkdown(retry.feedback || "");
+            resBox.classList.remove("hidden");
+            return;
+          }
+        } catch {
+          // fall through
+        }
+      }
+      showToast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "🔍 Analyze My Rough Work";
+    }
   });
 }

@@ -1,6 +1,6 @@
 /**
- * Authentication & Onboarding UI controller.
- * - Path A: Multi-step New User Registration (Email/Phone OTP -> Unique Username & Strong Password)
+ * Authentication & Onboarding UI controller (Clean Production Flow — Zero Fake OTP Popups).
+ * - Path A: Multi-step New User Registration (Email/Phone Verification -> Unique Username & Strong Password)
  * - Path B: Returning User / Another Device ("Login with Previous Account")
  * - Forgot Password Flow: Recovery via original linked Email (Gmail/Yahoo/Outlook) or Phone
  */
@@ -14,7 +14,7 @@ let regState = {
 
 let forgotState = {
   username: "",
-  resetToken: "",
+  otpRequired: false,
 };
 
 function showAuthPanel(panelName) {
@@ -25,9 +25,9 @@ function showAuthPanel(panelName) {
 }
 
 function setRegStep(stepNum) {
-  document.getElementById("form-reg-step1").classList.toggle("hidden", stepNum !== 1);
-  document.getElementById("form-reg-step2").classList.toggle("hidden", stepNum !== 2);
-  document.getElementById("form-reg-step3").classList.toggle("hidden", stepNum !== 3);
+  document.getElementById("form-reg-step1")?.classList.toggle("hidden", stepNum !== 1);
+  document.getElementById("form-reg-step2")?.classList.toggle("hidden", stepNum !== 2);
+  document.getElementById("form-reg-step3")?.classList.toggle("hidden", stepNum !== 3);
   document.querySelectorAll("#reg-stepper .step-dot").forEach((dot) => {
     const s = Number(dot.dataset.step);
     dot.classList.toggle("active", s === stepNum);
@@ -64,7 +64,6 @@ function evaluatePasswordStrength(pw) {
 }
 
 export function initAuth(onAuthenticated) {
-  // Entry path buttons on Welcome screen
   document.getElementById("btn-path-new")?.addEventListener("click", () => {
     setRegStep(1);
     showAuthPanel("register");
@@ -74,14 +73,13 @@ export function initAuth(onAuthenticated) {
     document.getElementById("login-username")?.focus();
   });
 
-  // Back / switch links
   document.querySelectorAll("[data-auth-goto]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const target = btn.dataset.authGoto;
       if (target === "register") setRegStep(1);
       if (target === "forgot") {
-        document.getElementById("form-forgot-step1").classList.remove("hidden");
-        document.getElementById("form-forgot-step2").classList.add("hidden");
+        document.getElementById("form-forgot-step1")?.classList.remove("hidden");
+        document.getElementById("form-forgot-step2")?.classList.add("hidden");
         showError("forgot-step1-error", "");
         showError("forgot-step2-error", "");
       }
@@ -114,7 +112,7 @@ export function initAuth(onAuthenticated) {
     });
   });
 
-  // Path A Step 1: Send OTP
+  // Path A Step 1: Verify Email or Phone
   document.getElementById("form-reg-step1")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     showError("reg-step1-error", "");
@@ -125,20 +123,22 @@ export function initAuth(onAuthenticated) {
         body: { channel_type: regState.channelType, contact },
       });
       regState.contact = contact;
-      const banner = document.getElementById("reg-otp-banner");
-      const code = res.demo_delivery?.otp_code || "";
-      banner.innerHTML = `
-        <strong>${escapeHtml(res.message)}</strong><br/>
-        <span>Inbox Preview (${escapeHtml(res.provider_label)}): Click code to auto-fill:</span>
-        <span class="otp-code-pill" id="demo-reg-otp-pill" title="Click to fill">${escapeHtml(code)}</span>
-      `;
-      banner.classList.remove("hidden");
-      document.getElementById("demo-reg-otp-pill")?.addEventListener("click", () => {
-        document.getElementById("reg-otp-input").value = code;
-      });
-      document.getElementById("reg-otp-input").value = "";
-      setRegStep(2);
-      showToast("Verification code sent!", "success");
+
+      // If live SMTP/SMS OTP is active, show 6-digit OTP input; otherwise advance cleanly to Account Setup!
+      if (res.otp_required) {
+        const banner = document.getElementById("reg-otp-banner");
+        banner.innerHTML = `<strong>${escapeHtml(res.message)}</strong><br/><span>Check your ${escapeHtml(res.provider_label)} inbox and enter the 6-digit code below.</span>`;
+        banner.classList.remove("hidden");
+        document.getElementById("reg-otp-input").value = "";
+        setRegStep(2);
+        showToast(res.message, "success");
+      } else {
+        regState.verificationToken = res.verification_token;
+        document.getElementById("reg-verified-pill").textContent = `✓ Verified ${res.provider_label}: ${res.masked_contact}`;
+        setRegStep(3);
+        document.getElementById("reg-username-input")?.focus();
+        showToast(res.message, "success");
+      }
     } catch (err) {
       showError("reg-step1-error", err.message);
     }
@@ -149,7 +149,7 @@ export function initAuth(onAuthenticated) {
     showError("reg-step2-error", "");
   });
 
-  // Path A Step 2: Verify OTP
+  // Path A Step 2: Verify OTP (when live SMTP/SMS gateway is configured)
   document.getElementById("form-reg-step2")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     showError("reg-step2-error", "");
@@ -258,21 +258,23 @@ export function initAuth(onAuthenticated) {
         body: { username },
       });
       forgotState.username = res.username;
-      forgotState.resetToken = res.demo_delivery?.reset_token || "";
-      const otp = res.demo_delivery?.otp_code || "";
+      forgotState.otpRequired = Boolean(res.otp_required);
+
       const banner = document.getElementById("forgot-channel-banner");
       banner.innerHTML = `
         <strong>Recovery Channel Located: ${escapeHtml(res.provider_label)}</strong><br/>
-        <span>Sent reset OTP &amp; link to <strong>${escapeHtml(res.masked_contact)}</strong></span><br/>
-        <span>Click OTP to auto-fill:</span>
-        <span class="otp-code-pill" id="demo-forgot-otp-pill">${escapeHtml(otp)}</span>
+        <span>Account linked to <strong>${escapeHtml(res.masked_contact)}</strong></span>
       `;
-      document.getElementById("demo-forgot-otp-pill")?.addEventListener("click", () => {
-        document.getElementById("forgot-otp").value = otp;
-      });
+      document.getElementById("forgot-otp-wrap")?.classList.toggle("hidden", !forgotState.otpRequired);
+      document.getElementById("forgot-contact-confirm-wrap")?.classList.toggle("hidden", forgotState.otpRequired);
+      const lbl = document.getElementById("forgot-contact-label");
+      if (lbl) lbl.textContent = `Confirm Full ${res.provider_label} (${res.masked_contact})`;
+      document.getElementById("forgot-otp").value = "";
+      document.getElementById("forgot-recovery-contact").value = "";
+
       document.getElementById("form-forgot-step1").classList.add("hidden");
       document.getElementById("form-forgot-step2").classList.remove("hidden");
-      showToast(`Reset code sent to ${res.provider_label} (${res.masked_contact})`, "success");
+      showToast(res.message, "success");
     } catch (err) {
       showError("forgot-step1-error", err.message);
     }
@@ -282,7 +284,8 @@ export function initAuth(onAuthenticated) {
   document.getElementById("form-forgot-step2")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     showError("forgot-step2-error", "");
-    const otp = document.getElementById("forgot-otp").value.trim();
+    const otp = document.getElementById("forgot-otp")?.value.trim() || "";
+    const recovery_contact = document.getElementById("forgot-recovery-contact")?.value.trim() || "";
     const new_password = document.getElementById("forgot-new-password").value;
     try {
       const res = await apiRequest("/api/auth/forgot-password/reset", {
@@ -290,6 +293,7 @@ export function initAuth(onAuthenticated) {
         body: {
           username: forgotState.username,
           otp,
+          recovery_contact,
           new_password,
         },
       });

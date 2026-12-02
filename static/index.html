@@ -6,7 +6,7 @@
   <title>EulerAI — AI Math Tutor & Community Knowledge App</title>
   <link rel="preconnect" href="https://cdn.jsdelivr.net" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
-  <link rel="stylesheet" href="/css/styles.css?v=3" />
+  <link rel="stylesheet" href="/css/styles.css?v=4" />
   <script>
     (function () {
       var t = localStorage.getItem("eulerai_theme") || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
@@ -180,19 +180,25 @@
         <div id="auth-view-forgot" class="auth-panel">
           <button class="back-link" data-auth-goto="login">← Back to Login</button>
           <h2>Recover Your Account</h2>
-          <p class="muted">We'll look up the original email (Gmail, Yahoo, Outlook) or phone number linked to your account and send a reset code/link there.</p>
+          <p class="muted">Look up the original email (Gmail, Yahoo, Outlook) or phone number linked to your account to reset your password.</p>
 
           <form id="form-forgot-step1" class="auth-form">
             <label class="field-label" for="forgot-username">Account Username</label>
             <input id="forgot-username" type="text" class="input" placeholder="Enter your username" required />
             <div id="forgot-step1-error" class="form-error hidden"></div>
-            <button type="submit" class="btn btn-primary btn-full">Find Recovery Channel &amp; Send OTP</button>
+            <button type="submit" class="btn btn-primary btn-full">Locate Recovery Channel</button>
           </form>
 
           <form id="form-forgot-step2" class="auth-form hidden">
             <div id="forgot-channel-banner" class="otp-preview-box"></div>
-            <label class="field-label" for="forgot-otp">Recovery 6-Digit Code</label>
-            <input id="forgot-otp" type="text" inputmode="numeric" maxlength="6" class="input otp-input" placeholder="000000" required />
+            <div id="forgot-otp-wrap" class="hidden">
+              <label class="field-label" for="forgot-otp">Enter 6-Digit Recovery Code</label>
+              <input id="forgot-otp" type="text" inputmode="numeric" maxlength="6" class="input otp-input" placeholder="000000" />
+            </div>
+            <div id="forgot-contact-confirm-wrap">
+              <label class="field-label" id="forgot-contact-label" for="forgot-recovery-contact">Confirm Full Linked Email or Phone</label>
+              <input id="forgot-recovery-contact" type="text" class="input" placeholder="Enter the full linked email or phone" />
+            </div>
 
             <label class="field-label" for="forgot-new-password">New Strong Password</label>
             <input id="forgot-new-password" type="password" class="input" placeholder="Min 8 chars, A-Z, a-z, 0-9, !@#$" required autocomplete="new-password" />
@@ -242,7 +248,7 @@
 
     <!-- Workspace Body -->
     <div class="workspace-body">
-      <!-- Sidebar: Problem History & Quick Examples -->
+      <!-- Sidebar: Saved Threads & Resumable PDF Progress ONLY (No Clutter) -->
       <aside id="sidebar" class="sidebar">
         <div class="sidebar-top">
           <button id="btn-new-thread" class="btn btn-primary btn-full">+ New Math Problem</button>
@@ -250,25 +256,16 @@
         </div>
 
         <div class="sidebar-section">
-          <div class="sidebar-label">Recent Tutor Threads</div>
+          <div class="sidebar-label">Saved Threads</div>
           <div id="thread-list" class="thread-list">
             <div class="empty-mini">Solve a problem to start your history.</div>
           </div>
         </div>
 
         <div class="sidebar-section">
-          <div class="sidebar-label">Try Interactive Examples</div>
-          <div class="example-list">
-            <button class="example-pill" data-example="x^2 - 5x + 6 = 0">2D Quadratic · x² - 5x + 6 = 0</button>
-            <button class="example-pill" data-example="d/dx (x^3 - 3x)">Calculus · d/dx (x³ - 3x)</button>
-            <button class="example-pill" data-example="integrate x^2 from 0 to 3">Definite Integral · ∫₀³ x² dx</button>
-            <button class="example-pill" data-example="z = sin(x)*cos(y)">3D Surface · z = sin(x)·cos(y)</button>
-            <button class="example-pill" data-example="x^2 + 2x + 5 = 0">Complex Roots · x² + 2x + 5 = 0</button>
-            <button class="example-pill" data-example="(3 + 4i) / (1 - 2i)">Argand · (3+4i)/(1-2i)</button>
-            <button class="example-pill" data-example="r = 2*cos(3*theta)">Polar Rose · r = 2cos(3θ)</button>
-            <button class="example-pill" data-example="<1, 2, 3> cross <4, 5, 6>">3D Vectors · Cross Product</button>
-            <button class="example-pill" data-example="x^2/16 + y^2/9 = 1">Conic · Ellipse x²/16 + y²/9 = 1</button>
-            <button class="example-pill" data-example="If $5000 is invested at 6% compounded monthly for 10 years, what is the final amount?">Word Problem · Compound Interest</button>
+          <div class="sidebar-label">Resumable PDF Progress</div>
+          <div id="pdf-session-list" class="thread-list">
+            <div class="empty-mini">Upload a PDF worksheet to track progress here.</div>
           </div>
         </div>
       </aside>
@@ -323,7 +320,7 @@
                 <span id="pdf-progress-label" class="pdf-counter">Question 1 of 1</span>
               </div>
               <div class="pdf-nav-btns">
-                <button type="button" id="btn-pdf-prev" class="btn btn-outline btn-sm">← Previous Question</button>
+                <button type="button" id="btn-pdf-prev" class="btn btn-outline btn-sm">← Previous</button>
                 <button type="button" id="btn-pdf-next" class="btn btn-primary btn-sm">Next Question →</button>
                 <button type="button" id="btn-pdf-close" class="icon-btn" title="Exit PDF Guided Queue">✕</button>
               </div>
@@ -606,6 +603,55 @@
   </div>
 
   <!-- ===================================================================== -->
+  <!-- MODAL: CHECK MY ROUGH WORK (PHOTO / TEXT MISTAKE FINDER)              -->
+  <!-- ===================================================================== -->
+  <div id="check-work-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="check-work-title">
+    <div class="modal-backdrop" data-close-modal="check-work-modal"></div>
+    <div class="modal-card scan-modal-card">
+      <div class="modal-header">
+        <h3 id="check-work-title">🔍 Check My Rough Work (Mistake Finder)</h3>
+        <button type="button" class="icon-btn" data-close-modal="check-work-modal">✕</button>
+      </div>
+      <form id="form-check-work" class="modal-body">
+        <p class="muted small" style="margin:0;">
+          Type your intermediate steps (one equation per line) or attach a photo of your handwritten rough work — EulerAI will pinpoint the exact first line where any sign or algebra mistake happened!
+        </p>
+
+        <label class="field-label" for="check-work-textarea">Your Step-by-Step Rough Work</label>
+        <textarea
+          id="check-work-textarea"
+          class="input textarea"
+          rows="4"
+          placeholder="Example:&#10;x^2 - 5x + 6 = 0&#10;(x - 2)(x + 3) = 0&#10;x = 2 or x = -3"
+        ></textarea>
+
+        <div class="capture-actions">
+          <label class="capture-btn">
+            📷 Snap Rough Work Photo
+            <input id="check-work-camera" type="file" accept="image/*" capture="environment" class="sr-only" />
+          </label>
+          <label class="capture-btn secondary">
+            📁 Upload Rough Work Image
+            <input id="check-work-file" type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" class="sr-only" />
+          </label>
+        </div>
+
+        <div id="check-work-preview-wrap" class="upload-preview hidden">
+          <img id="check-work-preview-img" alt="Rough work preview" />
+          <button type="button" id="btn-clear-check-work-img" class="btn btn-ghost btn-sm">Remove Image</button>
+        </div>
+
+        <div id="check-work-result" class="concept-primer hidden" style="margin:0;"></div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="check-work-modal">Close</button>
+          <button type="submit" id="btn-submit-check-work" class="btn btn-primary">🔍 Analyze My Rough Work</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
   <!-- MODAL: IMAGE LIGHTBOX                                                 -->
   <!-- ===================================================================== -->
   <div id="lightbox-modal" class="modal hidden" role="dialog" aria-modal="true">
@@ -629,6 +675,6 @@
   <div id="toast-container" class="toast-container"></div>
 
   <!-- Modular ES6 Frontend Scripts -->
-  <script type="module" src="/js/app.js?v=3"></script>
+  <script type="module" src="/js/app.js?v=4"></script>
 </body>
 </html>

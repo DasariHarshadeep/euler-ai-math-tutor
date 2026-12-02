@@ -173,3 +173,15 @@ def handle_pdf_navigate(user: Dict[str, Any], session_id: int, body: Dict[str, A
         "messages": thread_payload["messages"],
         "community_solutions": thread_payload["community_solutions"],
     }
+
+
+
+def handle_pdf_get_session(user: Dict[str, Any], session_id: int) -> Tuple[int, Dict[str, Any]]:
+    """GET /api/pdf/sessions/<id> — Resume a saved PDF worksheet session at its current question."""
+    with db_session() as conn:
+        row = conn.execute("SELECT * FROM pdf_sessions WHERE id = ?", (session_id,)).fetchone()
+        if not row:
+            return _err(404, "PDF session not found.")
+        if row["user_id"] != user["id"]:
+            return _err(403, "Forbidden.")
+    return handle_pdf_navigate(user, session_id, {"action": "goto", "index": int(row["current_index"])})

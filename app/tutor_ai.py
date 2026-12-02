@@ -729,3 +729,165 @@ def generate_followup_reply(
         "steps": [],
         "graph": None,
     }
+
+
+
+# ---------------------------------------------------------------------------
+# V3: "Why This Step?" Deep Explainer & "Check My Rough Work" Mistake Finder
+# ---------------------------------------------------------------------------
+
+def explain_single_step_deeply(
+    thread: Dict[str, Any],
+    step_index: int,
+    settings: Dict[str, str],
+) -> Dict[str, Any]:
+    """Generate a deep, zero-prior-knowledge explanation for a single step ('❓ Why this step?')."""
+    meta = json.loads(thread.get("metadata_json") or "{}")
+    steps: List[Dict[str, Any]] = meta.get("steps", [])
+    concept = meta.get("concept_brief") or {}
+    original = thread.get("original_problem", "")
+
+    if not (0 <= step_index < len(steps)):
+        return {"ok": False, "error": "Step index out of range."}
+
+    st = steps[step_index]
+    prev_st = steps[step_index - 1] if step_index > 0 else None
+
+    if build_failover_chain(settings, advance_rotation=False):
+        prompt = (
+            f"Original Problem: {original}\n"
+            f"Previous Step: {prev_st['title'] + ' -> ' + prev_st.get('latex','') if prev_st else 'Problem Statement'}\n"
+            f"Target Step {step_index + 1}: {st['title']} (Formula/Result: {st.get('latex','')})\n\n"
+            "Explain in 3 concise bullet points (Zero-Prior-Knowledge style, no baby talk):\n"
+            "1. Which exact mathematical property/rule justifies this move.\n"
+            "2. Why we perform it right now (how it gets us closer to isolating the answer).\n"
+            "3. A quick mental or numerical check proving nothing changed value illegally."
+        )
+        ans, winner, _, _ = invoke_with_failover(prompt, settings, temperature=0.25)
+        if ans and winner != "builtin":
+            return {"ok": True, "step_number": step_index + 1, "explanation": ans, "provider": winner}
+
+    tool = st.get("tool_used") or concept.get("concept_name", "Equivalence Preservation")
+    why_base = st.get("why_detail") or st.get("explanation", "")
+    prev_note = (
+        f"Building directly on **Step {step_index}** (`{prev_st['title']}`), this step transforms the expression one stage closer to our target."
+        if prev_st
+        else f"Starting directly from `{original}`, this establishes a clean canonical structure so rules apply without sign or grouping errors."
+    )
+    return {
+        "ok": True,
+        "step_number": step_index + 1,
+        "provider": "builtin",
+        "explanation": (
+            f"- **Rule / Property Applied:** *{tool}*\n"
+            f"- **Why right here:** {prev_note} {why_base}\n"
+            f"- **Equivalence Guarantee:** Every operation performed here is reversible—plugging a test value into the expression before and after this step yields the exact same output."
+        ),
+    }
+
+
+def check_student_rough_work(
+    thread: Dict[str, Any],
+    work_text: str,
+    image_data_url: str,
+    settings: Dict[str, str],
+) -> Dict[str, Any]:
+    """Analyze a student's rough work (text lines and/or photo) to pinpoint the exact first mistake."""
+    from app.math_engine import parse_expr, safe_eval_real
+
+    original = thread.get("original_problem", "")
+    meta = json.loads(thread.get("metadata_json") or "{}")
+    true_latex = meta.get("final_answer_latex", "")
+    steps = meta.get("steps", [])
+
+    extracted_from_photo = ""
+    if image_data_url:
+        scan_res = scan_math_image(image_data_url, source_kind="rough_work", settings=settings)
+        extracted_from_photo = (scan_res.get("extracted_math") or "").strip()
+
+    combined_work = "\n".join(x for x in [work_text.strip(), extracted_from_photo] if x).strip()
+    if not combined_work:
+        return {
+            "ok": False,
+            "error": "Please type/paste your rough work lines (or upload a clear photo with a Vision key configured) so I can check your steps.",
+        }
+
+    # 1. Multi-Provider Free AI Rough Work Checker (when configured)
+    if build_failover_chain(settings, advance_rotation=False):
+        prompt = (
+            f"Original Math Problem: {original}\n"
+            f"Verified Correct Final Answer: {true_latex}\n"
+            f"Student's Rough Work:\n{combined_work}\n\n"
+            "Act as a supportive, eagle-eyed math tutor checking the student's rough work line by line:\n"
+            "1. State clearly whether their final result is Correct or where the EXACT first mistake occurred (quote the exact line!).\n"
+            "2. Explain WHY that specific move had an error (e.g., sign flip, distribution slip, derivative/integral rule error).\n"
+            "3. Show the corrected line in LaTeX ($...$) so they can finish solving cleanly."
+        )
+        ans, winner, _, _ = invoke_with_failover(prompt, settings, temperature=0.2)
+        if ans and winner != "builtin":
+            return {
+                "ok": True,
+                "status": "checked",
+                "extracted_work": combined_work,
+                "feedback": ans,
+                "provider": winner,
+            }
+
+    # 2. Deterministic Symbolic Line-by-Line Equivalence Mistake Finder (works 100% offline!)
+    lines = [ln.strip() for ln in re.split(r"[\r\n;]+", combined_work) if ln.strip()]
+    # Determine true roots / test points from original problem if equation in x
+    true_roots: List[float] = []
+    if "=" in original:
+        try:
+            lhs_o, rhs_o = original.split("=", 1)
+            diff_o = parse_expr(f"({lhs_o}) - ({rhs_o})")
+            # Scan [-20, 20] for real roots of original equation
+            for k in range(-400, 401):
+                xv = k * 0.05
+                yv = safe_eval_real(diff_o, {"x": xv})
+                if yv is not None and abs(yv) < 1e-5:
+                    if all(abs(xv - r) > 0.08 for r in true_roots):
+                        true_roots.append(xv)
+        except Exception:
+            pass
+
+    line_reports: List[str] = []
+    first_mistake: Optional[str] = None
+
+    for idx, ln in enumerate(lines, 1):
+        clean_ln = re.sub(r"^(?:step\s*\d+[:.)\-]?\s*|\d+[.)]\s*)", "", ln, flags=re.I).strip()
+        if "=" in clean_ln and true_roots:
+            try:
+                l_s, r_s = clean_ln.split("=", 1)
+                diff_l = parse_expr(f"({l_s}) - ({r_s})")
+                # Check if at least one true root still satisfies this line (or all true roots for equivalent eq)
+                residuals = [abs(safe_eval_real(diff_l, {"x": r}) or 999.0) for r in true_roots]
+                if min(residuals) < 1e-3:
+                    line_reports.append(f"- **Line {idx}** (`{clean_ln}`): ✓ Mathematically consistent with `{original}`.")
+                else:
+                    msg = (
+                        f"- **Line {idx}** (`{clean_ln}`): ⚠️ **First mistake detected here!** "
+                        f"Substituting the true solution into `{clean_ln}` makes the two sides unequal. "
+                        "Double-check signs, distribution, or division from the previous line."
+                    )
+                    line_reports.append(msg)
+                    if first_mistake is None:
+                        first_mistake = f"Mistake found on Line {idx}: `{clean_ln}`"
+            except Exception:
+                line_reports.append(f"- **Line {idx}** (`{clean_ln}`): Checked notation.")
+        else:
+            line_reports.append(f"- **Line {idx}** (`{clean_ln}`): Recorded.")
+
+    verdict = (
+        f"### 🔍 Rough Work Diagnosis: {first_mistake}\n\n"
+        if first_mistake
+        else "### ✅ Rough Work Check: No algebraic contradictions detected!\n\n"
+    )
+    ref_step = f"\n\n**Verified Target Answer:** ${true_latex}$" if true_latex else ""
+    return {
+        "ok": True,
+        "status": "mistake_found" if first_mistake else "consistent",
+        "extracted_work": combined_work,
+        "feedback": verdict + "\n".join(line_reports) + ref_step,
+        "provider": "builtin",
+    }

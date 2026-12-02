@@ -48,11 +48,8 @@ class EulerAIE2ETests(unittest.TestCase):
     def register_user(self, channel_type: str, contact: str, username: str, password: str = "Strong@123!"):
         st, d1 = self.req("POST", "/api/auth/register/start", {"channel_type": channel_type, "contact": contact})
         self.assertEqual(st, 200, d1)
-        otp = d1["demo_delivery"]["otp_code"]
-
-        st, d2 = self.req("POST", "/api/auth/register/verify", {"channel_type": channel_type, "contact": contact, "otp": otp})
-        self.assertEqual(st, 200, d2)
-        vtok = d2["verification_token"]
+        self.assertNotIn("demo_delivery", d1, "Must NEVER leak fake Demo OTP popup in JSON response")
+        vtok = d1["verification_token"]
 
         st, d3 = self.req("POST", "/api/auth/register/complete", {
             "verification_token": vtok,
@@ -78,16 +75,24 @@ class EulerAIE2ETests(unittest.TestCase):
         self.assertEqual(st, 200, login_res)
         self.assertEqual(login_res["user"]["username"], "jane_yahoo")
 
-        # Forgot Password Flow -> must look up original Yahoo Mail channel
+        # Forgot Password Flow -> must look up original Yahoo Mail channel without fake OTP popup
         st, fp1 = self.req("POST", "/api/auth/forgot-password/start", {"username": "jane_yahoo"})
         self.assertEqual(st, 200, fp1)
         self.assertEqual(fp1["provider_label"], "Yahoo Mail")
         self.assertIn("yahoo.com", fp1["masked_contact"])
-        otp = fp1["demo_delivery"]["otp_code"]
+        self.assertNotIn("demo_delivery", fp1)
+
+        # Wrong recovery email rejected, exact linked recovery email succeeds
+        st_bad, _ = self.req("POST", "/api/auth/forgot-password/reset", {
+            "username": "jane_yahoo",
+            "recovery_contact": "wrong@yahoo.com",
+            "new_password": "NewStrong@99!",
+        })
+        self.assertEqual(st_bad, 400)
 
         st, fp2 = self.req("POST", "/api/auth/forgot-password/reset", {
             "username": "jane_yahoo",
-            "otp": otp,
+            "recovery_contact": "jane.doe@yahoo.com",
             "new_password": "NewStrong@99!",
         })
         self.assertEqual(st, 200, fp2)
@@ -442,15 +447,42 @@ class EulerAIE2ETests(unittest.TestCase):
         self.assertIn("1234", sres["settings"]["groq_api_key_masked"])
         self.assertIn("5678", sres["settings"]["openrouter_api_key_masked"])
 
-        # Verify top search bar in index.html has Scan Question + Upload PDF and ZERO community upload buttons
+        # Verify top search bar, clean sidebar, Formulas box, Why-this-step, Check Rough Work, and zero demo clutter
         index_html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
         self.assertIn("btn-scan-question", index_html)
         self.assertIn("pdf-upload-input", index_html)
+        self.assertIn("pdf-session-list", index_html)
+        self.assertIn("check-work-modal", index_html)
+        self.assertNotIn("example-pill", index_html)
+        self.assertNotIn("data-demo-user", index_html)
         self.assertNotIn("btn-add-pic-search", index_html)
         self.assertNotIn("btn-share-solution-strip", index_html)
         self.assertNotIn("btn-add-pic-panel", index_html)
         app_js = (STATIC_DIR / "js" / "app.js").read_text(encoding="utf-8")
-        self.assertIn("➕ Upload Your Answer Photo (Contribute to Community)", app_js)
+        self.assertIn("🧰 Formulas &amp; Concepts Used", app_js)
+        self.assertIn("❓ Why this step?", app_js)
+        self.assertIn("🔍 Check My Rough Work", app_js)
+        self.assertIn("➕ Add Your Answer Photo (Share with Community)", app_js)
+        auth_js = (STATIC_DIR / "js" / "auth.js").read_text(encoding="utf-8")
+        self.assertNotIn("demo_delivery", auth_js)
+        self.assertNotIn("Inbox Preview", auth_js)
+
+        # Test "Why this step?" & "Check My Rough Work" endpoints directly
+        _, quad_res = self.req("POST", "/api/tutor/solve", {"problem": "x^2 - 5x + 6 = 0"}, stu_tok)
+        qtid = quad_res["thread"]["id"]
+        st_why, why_res = self.req("POST", f"/api/tutor/threads/{qtid}/explain-step", {"step_index": 1}, stu_tok)
+        self.assertEqual(st_why, 200, why_res)
+        self.assertTrue(why_res["explanation"])
+
+        st_cw, cw_res = self.req(
+            "POST",
+            f"/api/tutor/threads/{qtid}/check-work",
+            {"work_text": "x^2 - 5x + 6 = 0\n(x - 2)(x + 3) = 0"},
+            stu_tok,
+        )
+        self.assertEqual(st_cw, 200, cw_res)
+        self.assertEqual(cw_res["status"], "mistake_found")
+        self.assertIn("Line 2", cw_res["feedback"])
 
         # Clean up keys back to builtin mode
         st, cres = self.req("PATCH", "/api/admin/settings", {

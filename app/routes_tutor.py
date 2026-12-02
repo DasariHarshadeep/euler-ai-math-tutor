@@ -6,7 +6,13 @@ from typing import Any, Dict, List, Tuple
 from app.db import db_session, get_settings, utc_now
 from app.math_engine import normalize_problem_key
 from app.pedagogy import generate_three_practice_problems
-from app.tutor_ai import generate_followup_reply, scan_math_image, solve_with_full_pedagogy
+from app.tutor_ai import (
+    check_student_rough_work,
+    explain_single_step_deeply,
+    generate_followup_reply,
+    scan_math_image,
+    solve_with_full_pedagogy,
+)
 
 
 def _err(status: int, message: str) -> Tuple[int, Dict[str, Any]]:
@@ -371,3 +377,35 @@ def handle_delete_thread(user: Dict[str, Any], thread_id: int) -> Tuple[int, Dic
             return _err(403, "Forbidden.")
         conn.execute("DELETE FROM math_threads WHERE id = ?", (thread_id,))
     return 200, {"ok": True, "deleted_id": thread_id}
+
+
+
+def handle_explain_step(user: Dict[str, Any], thread_id: int, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    """POST /api/tutor/threads/<id>/explain-step — Deep 'Why this step?' explanation."""
+    step_index = int(body.get("step_index", 0))
+    with db_session() as conn:
+        t = conn.execute("SELECT * FROM math_threads WHERE id = ?", (thread_id,)).fetchone()
+        if not t:
+            return _err(404, "Thread not found.")
+        if t["user_id"] != user["id"] and user["role"] not in ("admin", "sub_admin"):
+            return _err(403, "Forbidden.")
+        settings = get_settings(conn)
+
+    res = explain_single_step_deeply(dict(t), step_index, settings)
+    return (200 if res.get("ok") else 400), res
+
+
+def handle_check_rough_work(user: Dict[str, Any], thread_id: int, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    """POST /api/tutor/threads/<id>/check-work — Photo/text student rough-work mistake finder."""
+    work_text = (body.get("work_text") or "").strip()
+    image_data = (body.get("image_data") or "").strip()
+    with db_session() as conn:
+        t = conn.execute("SELECT * FROM math_threads WHERE id = ?", (thread_id,)).fetchone()
+        if not t:
+            return _err(404, "Thread not found.")
+        if t["user_id"] != user["id"] and user["role"] not in ("admin", "sub_admin"):
+            return _err(403, "Forbidden.")
+        settings = get_settings(conn)
+
+    res = check_student_rough_work(dict(t), work_text, image_data, settings)
+    return (200 if res.get("ok") else 400), res
