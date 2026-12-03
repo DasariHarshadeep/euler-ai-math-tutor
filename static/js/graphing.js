@@ -600,3 +600,55 @@ function _renderWithCanvasFallback(el, spec) {
     });
   }
 }
+
+
+// ===========================================================================
+// STEP-TO-GRAPH HIGHLIGHTING: clicking a solution step emphasizes the matching
+// points (roots / extrema / intercepts / complex points) on the live graph.
+// ===========================================================================
+export function kindsForStepText(rawText) {
+  const t = String(rawText || "").toLowerCase();
+  const kinds = new Set();
+  if (/vertex|extrem|critical|turning|minimum|maximum|peak|valley|axis of symmetry|f'\(.*\)\s*=\s*0/.test(t)) kinds.add("extremum");
+  if (/y-?intercept|\(0,\s*y\)|f\(0\)/.test(t)) kinds.add("intercept");
+  if (/root|zero|solution|solve|factor|quadratic formula|discriminant|x-?intercept|intersection|boundary|limit|answer|apply/.test(t)) kinds.add("root");
+  return Array.from(kinds);
+}
+
+export function highlightGraphForStep(containerEl, stepText) {
+  const entry = renderedGraphs.find((g) => g.el === containerEl);
+  if (!entry || !window.Plotly || !containerEl.data) return false;
+  const spec = entry.currentSpec || entry.baseSpec;
+
+  if (spec.dimension === "2d" && spec.kind !== "polar") {
+    const idx = containerEl.data.findIndex((tr) => tr.name === "Key Points");
+    const pts = spec.key_points || [];
+    if (idx < 0 || !pts.length) return false;
+    const kinds = kindsForStepText(stepText);
+    const on = (p) => kinds.includes(p.kind);
+    window.Plotly.restyle(
+      containerEl,
+      {
+        "marker.size": [pts.map((p) => (on(p) ? 22 : 8))],
+        "marker.line.width": [pts.map((p) => (on(p) ? 4 : 1.5))],
+      },
+      [idx]
+    );
+    return kinds.length > 0 && pts.some(on);
+  }
+
+  if (spec.dimension === "complex") {
+    const t = String(stepText || "").toLowerCase();
+    const hot = /root|solution|conjugate|modulus|argument|polar|euler|complex|apply|answer|evaluate/.test(t);
+    containerEl.data.forEach((tr, i) => {
+      if (tr.mode && String(tr.mode).includes("markers")) {
+        const n = Array.isArray(tr.x) ? tr.x.length : 1;
+        const base = n === 2 ? [4, 10] : 8;
+        const big = n === 2 ? [6, 20] : 16;
+        window.Plotly.restyle(containerEl, { "marker.size": [hot ? big : base] }, [i]);
+      }
+    });
+    return hot;
+  }
+  return false;
+}

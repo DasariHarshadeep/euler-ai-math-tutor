@@ -1170,3 +1170,12 @@ code {
   color: var(--emerald);
   background: var(--emerald-soft);
 }
+
+
+/* Step-to-graph highlighting */
+.step-clickable { cursor: pointer; transition: border-color 0.15s, box-shadow 0.15s; }
+.step-clickable:hover { border-color: var(--accent); }
+.step-card.step-active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}

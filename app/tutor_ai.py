@@ -15,7 +15,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
-from app.math_engine import solve_math_problem
+from app.math_engine import fmt_num_plain, parse_expr, safe_eval_real, solve_math_problem
 from app.pedagogy import _attach_interactive_sliders, enrich_solution_pedagogy
 
 
@@ -833,61 +833,195 @@ def check_student_rough_work(
                 "provider": winner,
             }
 
-    # 2. Deterministic Symbolic Line-by-Line Equivalence Mistake Finder (works 100% offline!)
-    lines = [ln.strip() for ln in re.split(r"[\r\n;]+", combined_work) if ln.strip()]
-    # Determine true roots / test points from original problem if equation in x
-    true_roots: List[float] = []
-    if "=" in original:
-        try:
-            lhs_o, rhs_o = original.split("=", 1)
-            diff_o = parse_expr(f"({lhs_o}) - ({rhs_o})")
-            # Scan [-20, 20] for real roots of original equation
-            for k in range(-400, 401):
-                xv = k * 0.05
-                yv = safe_eval_real(diff_o, {"x": xv})
-                if yv is not None and abs(yv) < 1e-5:
-                    if all(abs(xv - r) > 0.08 for r in true_roots):
-                        true_roots.append(xv)
-        except Exception:
-            pass
+    return _offline_rough_work_check(original, combined_work, true_latex)
 
-    line_reports: List[str] = []
-    first_mistake: Optional[str] = None
 
-    for idx, ln in enumerate(lines, 1):
-        clean_ln = re.sub(r"^(?:step\s*\d+[:.)\-]?\s*|\d+[.)]\s*)", "", ln, flags=re.I).strip()
-        if "=" in clean_ln and true_roots:
-            try:
-                l_s, r_s = clean_ln.split("=", 1)
-                diff_l = parse_expr(f"({l_s}) - ({r_s})")
-                # Check if at least one true root still satisfies this line (or all true roots for equivalent eq)
-                residuals = [abs(safe_eval_real(diff_l, {"x": r}) or 999.0) for r in true_roots]
-                if min(residuals) < 1e-3:
-                    line_reports.append(f"- **Line {idx}** (`{clean_ln}`): ✓ Mathematically consistent with `{original}`.")
+# ---------------------------------------------------------------------------
+# Deterministic offline rough-work checker (solution-set comparison, no AI key required)
+# ---------------------------------------------------------------------------
+
+_LEADING_VERBS = re.compile(
+    r"^(?:please\s+)?(?:solve|find|calculate|compute|evaluate|determine)\s+(?:for\s+[a-z]\s*:\s*)?", re.I
+)
+
+
+def _real_roots_1var(expr, var: str, lo: float = -30.0, hi: float = 30.0, n: int = 1500) -> Tuple[List[float], bool]:
+    """Find real roots of expr(var)=0 on [lo, hi]. Returns (roots, is_identity)."""
+    xs = [lo + (hi - lo) * i / n for i in range(n + 1)]
+    ys = [safe_eval_real(expr, {var: x}) for x in xs]
+    finite = [y for y in ys if y is not None]
+    if finite and all(abs(y) < 1e-9 for y in finite):
+        return [], True  # 0 = 0 style identity
+
+    roots: List[float] = []
+
+    def add(r: float) -> None:
+        if all(abs(r - q) > 1e-3 for q in roots):
+            roots.append(r)
+
+    for i in range(len(xs)):
+        y = ys[i]
+        if y is not None and abs(y) < 1e-9:
+            add(xs[i])
+            continue
+        if i == 0:
+            continue
+        y0 = ys[i - 1]
+        if y is not None and y0 is not None and y0 * y < 0 and abs(y0 - y) < 1e4:
+            a, b, fa = xs[i - 1], xs[i], y0
+            for _ in range(70):
+                m = (a + b) / 2
+                fm = safe_eval_real(expr, {var: m})
+                if fm is None:
+                    break
+                if fa * fm <= 0:
+                    b = m
                 else:
-                    msg = (
-                        f"- **Line {idx}** (`{clean_ln}`): ⚠️ **First mistake detected here!** "
-                        f"Substituting the true solution into `{clean_ln}` makes the two sides unequal. "
-                        "Double-check signs, distribution, or division from the previous line."
-                    )
-                    line_reports.append(msg)
-                    if first_mistake is None:
-                        first_mistake = f"Mistake found on Line {idx}: `{clean_ln}`"
-            except Exception:
-                line_reports.append(f"- **Line {idx}** (`{clean_ln}`): Checked notation.")
-        else:
-            line_reports.append(f"- **Line {idx}** (`{clean_ln}`): Recorded.")
+                    a, fa = m, fm
+            m = (a + b) / 2
+            fm = safe_eval_real(expr, {var: m})
+            if fm is not None and abs(fm) < 1e-5:  # reject poles / discontinuities
+                add(m)
+        # Double roots: |f| has a tiny local minimum without a sign change
+        if 2 <= i and ys[i - 2] is not None and ys[i - 1] is not None and y is not None:
+            a2, a1, a0 = abs(ys[i - 2]), abs(ys[i - 1]), abs(y)
+            if a1 < a2 and a1 < a0 and a1 < 1e-2:
+                a, b = xs[i - 2], xs[i]
+                for _ in range(80):
+                    m1, m2 = a + (b - a) / 3, b - (b - a) / 3
+                    f1, f2 = safe_eval_real(expr, {var: m1}), safe_eval_real(expr, {var: m2})
+                    if f1 is None or f2 is None:
+                        break
+                    if abs(f1) < abs(f2):
+                        b = m2
+                    else:
+                        a = m1
+                m = (a + b) / 2
+                fm = safe_eval_real(expr, {var: m})
+                if fm is not None and abs(fm) < 1e-7:
+                    add(m)
+    return sorted(roots), False
 
-    verdict = (
-        f"### 🔍 Rough Work Diagnosis: {first_mistake}\n\n"
-        if first_mistake
-        else "### ✅ Rough Work Check: No algebraic contradictions detected!\n\n"
-    )
-    ref_step = f"\n\n**Verified Target Answer:** ${true_latex}$" if true_latex else ""
+
+def _fmt_set(vals: List[float]) -> str:
+    return "{" + ", ".join(fmt_num_plain(round(v, 4)) for v in vals) + "}" if vals else "{ } (none)"
+
+
+def _same_set(a: List[float], b: List[float]) -> bool:
+    return len(a) == len(b) and all(any(abs(x - y) < 2e-3 for y in b) for x in a)
+
+
+def _subset(a: List[float], b: List[float]) -> bool:
+    return all(any(abs(x - y) < 2e-3 for y in b) for x in a)
+
+
+def _equation_to_expr(eq_text: str):
+    lhs, rhs = eq_text.split("=", 1)
+    return parse_expr(f"({lhs}) - ({rhs})")
+
+
+def _offline_rough_work_check(original: str, work: str, true_latex: str) -> Dict[str, Any]:
+    """Compare each line's real solution set with the original problem's solution set."""
+    lines = [ln.strip() for ln in re.split(r"[\r\n]+", work) if ln.strip()]
+    ref_ref = f"\n\n**Verified Target Answer:** ${true_latex}$" if true_latex else ""
+
+    def unverified(reason: str) -> Dict[str, Any]:
+        return {
+            "ok": True,
+            "status": "unverified",
+            "extracted_work": work,
+            "feedback": (
+                "### ℹ️ Offline check could not verify this work\n\n"
+                f"{reason}\n\nTip: add a free Gemini, Groq, or OpenRouter key in **Admin Console → AI Engine & Free Keys** "
+                "for line-by-line checking of any topic." + ref_ref
+            ),
+            "provider": "builtin",
+        }
+
+    problem = _LEADING_VERBS.sub("", original.strip())
+    if "=" not in problem:
+        return unverified("The offline checker verifies equations (e.g. `x^2 - 5x + 6 = 0`). This problem is not a single equation.")
+    try:
+        orig_expr = _equation_to_expr(problem)
+    except Exception:
+        return unverified("I could not parse the original equation.")
+    vars_o = sorted(orig_expr.vars())
+    if len(vars_o) != 1:
+        return unverified("The offline checker supports equations in exactly one variable.")
+    var = vars_o[0]
+    true_roots, orig_identity = _real_roots_1var(orig_expr, var)
+    if orig_identity or not true_roots:
+        return unverified("The original equation has no real solutions to compare against (or is an identity).")
+
+    reports: List[str] = []
+    first_mistake: Optional[str] = None
+    last_union: Optional[List[float]] = None
+
+    for idx, raw_ln in enumerate(lines, 1):
+        ln = re.sub(r"^(?:step\s*\d+\s*[:.)\-]\s*|\d+\s*[.)]\s+)", "", raw_ln, flags=re.I).strip().rstrip(".,;")
+        ln = ln.replace("⇒", "").replace("=>", "").replace("→", "").strip()
+        alts = [a.strip() for a in re.split(r"\s+or\s+|\s+and\s+|,\s*(?=[A-Za-z]\s*=)", ln, flags=re.I) if a.strip()]
+        if not alts or any("=" not in a for a in alts):
+            reports.append(f"- **Line {idx}** (`{ln}`): not an equation — skipped.")
+            continue
+        union: List[float] = []
+        identity_line = False
+        try:
+            for a in alts:
+                expr = _equation_to_expr(a)
+                if set(expr.vars()) - {var}:
+                    raise ValueError("other variable")
+                r, ident = _real_roots_1var(expr, var)
+                identity_line = identity_line or ident
+                for v in r:
+                    if all(abs(v - u) > 1e-3 for u in union):
+                        union.append(v)
+        except Exception:
+            reports.append(f"- **Line {idx}** (`{ln}`): could not be parsed in `{var}` — skipped.")
+            continue
+
+        if identity_line:
+            reports.append(f"- **Line {idx}** (`{ln}`): ✓ always true (keeps every solution).")
+            continue
+        union.sort()
+        last_union = union
+        if _same_set(union, true_roots):
+            reports.append(f"- **Line {idx}** (`{ln}`): ✓ equivalent — solutions {_fmt_set(union)} match the original.")
+        elif union and _subset(union, true_roots):
+            reports.append(
+                f"- **Line {idx}** (`{ln}`): ✓ valid — a correct case/branch with solutions {_fmt_set(union)} "
+                f"(full set is {_fmt_set(true_roots)})."
+            )
+        else:
+            extra = [u for u in union if not any(abs(u - t) < 2e-3 for t in true_roots)]
+            lost = [t for t in true_roots if not any(abs(t - u) < 2e-3 for u in union)]
+            detail = []
+            if extra:
+                detail.append(f"it introduces wrong solution(s) {_fmt_set(extra)}")
+            if lost and not union:
+                detail.append("it has no real solutions, so every true solution was lost")
+            elif lost and extra:
+                detail.append(f"and it loses true solution(s) {_fmt_set(lost)}")
+            reports.append(
+                f"- **Line {idx}** (`{ln}`): ⚠️ **First mistake detected here!** Compared with the original, "
+                + "; ".join(detail or ["its solutions differ from the original"])
+                + ". Re-check signs, distribution, or factoring in the step that produced this line."
+            )
+            if first_mistake is None:
+                first_mistake = f"Mistake found on Line {idx}: `{ln}`"
+
+    if first_mistake:
+        status, head = "mistake_found", f"### 🔍 Rough Work Diagnosis: {first_mistake}\n\n"
+    elif last_union is not None and not _same_set(last_union, true_roots) and _subset(last_union, true_roots):
+        missing = [t for t in true_roots if not any(abs(t - u) < 2e-3 for u in last_union)]
+        status = "incomplete"
+        head = f"### ⚠️ Your steps are valid, but the work is incomplete — missing solution(s) {_fmt_set(missing)}\n\n"
+    else:
+        status, head = "consistent", "### ✅ Rough Work Check: every line is consistent with the original equation!\n\n"
     return {
         "ok": True,
-        "status": "mistake_found" if first_mistake else "consistent",
-        "extracted_work": combined_work,
-        "feedback": verdict + "\n".join(line_reports) + ref_step,
+        "status": status,
+        "extracted_work": work,
+        "feedback": head + "\n".join(reports) + ref_ref,
         "provider": "builtin",
     }

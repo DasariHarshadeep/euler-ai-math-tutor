@@ -1,6 +1,8 @@
 """SQLite3 database layer with strict RBAC triggers (1 Admin + 3 Sub-Admins) and seed data."""
 import datetime
 import json
+import os
+import secrets
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -15,7 +17,7 @@ from app.config import (
     ROLE_USER,
     UPLOADS_DIR,
 )
-from app.security import hash_password
+from app.security import hash_password, validate_password_strength
 
 
 def utc_now() -> str:
@@ -352,11 +354,28 @@ def init_db(db_path: Optional[Path] = None) -> None:
                 (k, v, now),
             )
 
-        # Ensure exactly 1 Primary Admin exists on fresh DB
+        # Ensure exactly 1 Primary Admin exists on fresh DB.
+        # SECURITY: never ship a hardcoded admin password to production.
+        #  - EULER_ADMIN_PASSWORD env var (recommended; set it in Render) is used when present.
+        #  - EULER_SEED_DEMO=1 (local dev/tests only) keeps the documented demo credentials.
+        #  - Otherwise a random password is generated, saved to data/.admin_initial_password (0600), and logged once.
+        seed_demo = os.environ.get("EULER_SEED_DEMO", "").strip().lower() in ("1", "true", "yes")
         admin_row = conn.execute(
             "SELECT id FROM users WHERE role = ?", (ROLE_ADMIN,)
         ).fetchone()
         if not admin_row:
+            env_pw = os.environ.get("EULER_ADMIN_PASSWORD", "").strip()
+            generated_pw = None
+            if env_pw:
+                ok_pw, why_pw = validate_password_strength(env_pw)
+                if not ok_pw:
+                    raise RuntimeError(f"EULER_ADMIN_PASSWORD is too weak: {why_pw}")
+                admin_pw = env_pw
+            elif seed_demo:
+                admin_pw = "Admin@1234!"
+            else:
+                generated_pw = "Ea1!" + secrets.token_urlsafe(14)
+                admin_pw = generated_pw
             cur = conn.execute(
                 """
                 INSERT INTO users (username, password_hash, email, phone, primary_channel, contact_provider,
@@ -365,7 +384,7 @@ def init_db(db_path: Optional[Path] = None) -> None:
                 """,
                 (
                     "admin",
-                    hash_password("Admin@1234!"),
+                    hash_password(admin_pw),
                     "admin@gmail.com",
                     ROLE_ADMIN,
                     "Primary Admin",
@@ -374,6 +393,19 @@ def init_db(db_path: Optional[Path] = None) -> None:
                 ),
             )
             admin_id = cur.lastrowid
+            if generated_pw:
+                pw_file = DB_PATH.parent / ".admin_initial_password"
+                try:
+                    pw_file.write_text(generated_pw, encoding="utf-8")
+                    os.chmod(pw_file, 0o600)
+                except OSError:
+                    pass
+                print(
+                    "\n[EulerAI] First run: created Primary Admin 'admin' with a RANDOM password:\n"
+                    f"          {generated_pw}\n"
+                    "          Change it or set EULER_ADMIN_PASSWORD next time. (Also saved to data/.admin_initial_password)\n",
+                    flush=True,
+                )
             log_audit(
                 conn,
                 {"id": admin_id, "username": "admin", "role": ROLE_ADMIN},
@@ -383,9 +415,9 @@ def init_db(db_path: Optional[Path] = None) -> None:
                 "Initialized Primary Super Admin account (1/1).",
             )
 
-        # Seed 1 Sub-Admin (leaving 2 of 3 slots open for testing/assignment) and 1 Student on fresh DB
+        # Seed demo Sub-Admin + Student + sample community notes ONLY when explicitly requested (local dev / tests)
         user_count = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
-        if user_count == 1:
+        if user_count == 1 and seed_demo:
             conn.execute(
                 """
                 INSERT INTO users (username, password_hash, email, phone, primary_channel, contact_provider,

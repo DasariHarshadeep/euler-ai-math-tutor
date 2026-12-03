@@ -471,6 +471,20 @@ def handle_admin_update_settings(user: Dict[str, Any], body: Dict[str, Any]) -> 
     }
     updates = {k: str(v).strip() for k, v in body.items() if k in allowed_keys}
 
+    # Validate enumerated settings so a bad value can never break routing or registration
+    if "ai_provider" in updates and updates["ai_provider"] not in ("auto", "builtin", "gemini", "groq", "openrouter"):
+        return _err(400, "ai_provider must be one of: auto, builtin, gemini, groq, openrouter.")
+    for bool_key in ("community_auto_approve", "allow_new_registrations"):
+        if bool_key in updates and updates[bool_key].lower() not in ("true", "false"):
+            return _err(400, f"{bool_key} must be 'true' or 'false'.")
+        if bool_key in updates:
+            updates[bool_key] = updates[bool_key].lower()
+    if "app_name" in updates and not updates["app_name"]:
+        return _err(400, "app_name cannot be empty.")
+    for k in ("app_name", "announcement_banner", "ai_model", "gemini_model", "groq_model", "openrouter_model"):
+        if k in updates and len(updates[k]) > 200:
+            return _err(400, f"{k} is too long (max 200 characters).")
+
     # Primary Admin ONLY can set or clear live free AI provider keys (Gemini, Groq, OpenRouter) without restart!
     secret_actions_requested = any(
         (f"{p}_api_key" in body) or body.get(f"clear_{p}_key")

@@ -27,7 +27,7 @@ import {
   openUploadModal,
   renderCommunityCards,
 } from "./community.js";
-import { renderGraph, rerenderAllGraphsForTheme } from "./graphing.js";
+import { highlightGraphForStep, renderGraph, rerenderAllGraphsForTheme } from "./graphing.js";
 import { initMathKeyboard } from "./math-keyboard.js";
 import { inputToPreviewLatex, renderLatex, renderTutorMarkdown } from "./math-render.js";
 import {
@@ -741,6 +741,28 @@ function buildMessageCard(msg) {
   // Dynamic 2D / 3D / Complex Graph + Interactive Parameter Sliders
   if (msg.graph) appendGraphBlock(card, msg.graph);
 
+  // Step-to-graph highlighting: click any step card to emphasize its points on the graph
+  if (msg.graph) {
+    card.querySelectorAll(".step-card").forEach((stepEl, idx) => {
+      stepEl.classList.add("step-clickable");
+      stepEl.addEventListener("click", (ev) => {
+        if (ev.target.closest("button")) return;
+        const wasActive = stepEl.classList.contains("step-active");
+        card.querySelectorAll(".step-card.step-active").forEach((el) => el.classList.remove("step-active"));
+        const host = card._graphHost;
+        if (!host) return;
+        if (wasActive) {
+          highlightGraphForStep(host, ""); // reset sizes
+          return;
+        }
+        const st = (msg.steps || [])[idx] || {};
+        stepEl.classList.add("step-active");
+        const matched = highlightGraphForStep(host, `${st.title || ""} ${st.tool_used || ""} ${st.latex || ""}`);
+        if (matched) host.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      });
+    });
+  }
+
   // Solved Answer Card Action Bar (ONLY shown inside solved Answer Card — NEVER in top search bar!)
   const actionBar = document.createElement("div");
   actionBar.className = "solution-action-bar";
@@ -818,7 +840,7 @@ function appendGraphBlock(card, g) {
         <span class="pill pill-accent" style="margin-right:0.45rem;">${escapeHtml(g.dimension.toUpperCase())}</span>
         <span class="graph-title">${escapeHtml(g.title || "Interactive Visualization")}</span>
       </div>
-      <span class="graph-hint">${escapeHtml(dimLabel)}</span>
+      <span class="graph-hint">${escapeHtml(dimLabel)} · Click a step above to highlight it here</span>
     </div>
     <div class="graph-canvas-host"></div>
   `;
@@ -839,7 +861,9 @@ function appendGraphBlock(card, g) {
   card.appendChild(graphCard);
 
   requestAnimationFrame(() => {
-    renderGraph(graphCard.querySelector(".graph-canvas-host"), g, sliderHost);
+    const host = graphCard.querySelector(".graph-canvas-host");
+    card._graphHost = host;
+    renderGraph(host, g, sliderHost);
   });
 }
 

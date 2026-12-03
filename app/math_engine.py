@@ -1021,7 +1021,8 @@ def build_3d_surface_graph(
 def _solve_word_problem(raw: str) -> Optional[Dict[str, Any]]:
     low = raw.lower()
     words = raw.split()
-    if len(words) < 6:
+    # Short percentage questions ("What is 15% of 240") are valid word problems too
+    if len(words) < 6 and not re.search(r"\d+(?:\.\d+)?\s*%\s*(?:of|off)\s*\$?\d", low):
         return None
 
     # 1. Compound / Simple Interest

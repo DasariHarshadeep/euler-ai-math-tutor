@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlparse
 # Use an isolated temporary SQLite database for tests
 _TMP_DIR = tempfile.TemporaryDirectory()
 os.environ["EULER_DB_PATH"] = str(Path(_TMP_DIR.name) / "test_euler.db")
+os.environ["EULER_SEED_DEMO"] = "1"  # tests rely on the documented demo accounts; production never seeds them
 
 from app.config import STATIC_DIR, UPLOADS_DIR
 from app.db import get_connection, init_db
@@ -495,6 +496,135 @@ class EulerAIE2ETests(unittest.TestCase):
         self.assertFalse(cres["settings"]["gemini_api_key_configured"])
         self.assertFalse(cres["settings"]["groq_api_key_configured"])
         self.assertFalse(cres["settings"]["openrouter_api_key_configured"])
+
+    def test_10_rough_work_checker_is_accurate(self):
+        """Regression: correct work must NOT be flagged (old bug: 0.0 residual treated as falsy)."""
+        _, stu_l = self.req("POST", "/api/auth/login", {"username": "alex_math", "password": "Student@123!"})
+        tok = stu_l["token"]
+        _, solved = self.req("POST", "/api/tutor/solve", {"problem": "Solve x^2 - 5x + 6 = 0"}, tok)
+        tid = solved["thread"]["id"]
+
+        def check(work):
+            st, res = self.req("POST", f"/api/tutor/threads/{tid}/check-work", {"work_text": work}, tok)
+            self.assertEqual(st, 200, res)
+            return res
+
+        # Fully correct, complete work
+        ok = check("x^2 - 5x + 6 = 0\n(x - 2)(x - 3) = 0\nx - 2 = 0 or x - 3 = 0\nx = 2 or x = 3")
+        self.assertEqual(ok["status"], "consistent", ok["feedback"])
+        self.assertNotIn("First mistake", ok["feedback"])
+
+        # Wrong factorisation -> mistake on exactly line 2
+        bad = check("x^2 - 5x + 6 = 0\n(x - 2)(x + 3) = 0\nx = 2 or x = -3")
+        self.assertEqual(bad["status"], "mistake_found")
+        self.assertIn("Mistake found on Line 2", bad["feedback"])
+        self.assertIn("-3", bad["feedback"])
+
+        # Valid steps but only one root reported -> incomplete (not a false 'mistake')
+        part = check("(x - 2)(x - 3) = 0\nx = 2")
+        self.assertEqual(part["status"], "incomplete")
+        self.assertIn("3", part["feedback"])
+
+        # Sign error in a later line is caught, earlier correct lines are not blamed
+        late = check("x^2 - 5x + 6 = 0\nx^2 - 5x = -6\nx^2 - 5x = 6")
+        self.assertEqual(late["status"], "mistake_found")
+        self.assertIn("Line 3", late["feedback"])
+
+        # Non-equation problems are honestly reported as unverifiable offline
+        _, cal = self.req("POST", "/api/tutor/solve", {"problem": "d/dx (x^3 - 3x)"}, tok)
+        st, un = self.req("POST", f"/api/tutor/threads/{cal['thread']['id']}/check-work", {"work_text": "3x^2 - 3"}, tok)
+        self.assertEqual(st, 200)
+        self.assertEqual(un["status"], "unverified")
+
+    def test_11_short_percentage_word_problem(self):
+        from app.math_engine import solve_math_problem
+        res = solve_math_problem("What is 15% of 240")
+        self.assertIn("Percentages", res["topic"])
+        self.assertEqual(res["final_answer_latex"], "36")
+
+    def test_12_security_hardening(self):
+        import base64
+        from unittest.mock import patch
+        from io import BytesIO
+        from app.db import init_db as _init_db
+        from app.security import verify_password
+
+        _, stu_l = self.req("POST", "/api/auth/login", {"username": "alex_math", "password": "Student@123!"})
+        tok = stu_l["token"]
+
+        # SVG (stored-XSS vector) is rejected for community uploads
+        evil_svg = b'<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>alert(1)</script></svg>' + b" " * 40
+        st, r = self.req("POST", "/api/community/solutions", {
+            "problem_text": "x+1=2", "image_data": "data:image/svg+xml;base64," + base64.b64encode(evil_svg).decode(),
+        }, tok)
+        self.assertEqual(st, 400, r)
+
+        # Bytes that are not really a PNG are rejected even with a PNG mime type
+        fake = b"<html><script>alert(1)</script></html>" + b" " * 40
+        st, r = self.req("POST", "/api/community/solutions", {
+            "problem_text": "x+1=2", "image_data": "data:image/png;base64," + base64.b64encode(fake).decode(),
+        }, tok)
+        self.assertEqual(st, 400, r)
+        self.assertIn("does not match", r["error"])
+
+        # Invalid admin settings are rejected instead of silently breaking routing
+        _, admin_l = self.req("POST", "/api/auth/login", {"username": "admin", "password": "Admin@1234!"})
+        st, _ = self.req("PATCH", "/api/admin/settings", {"ai_provider": "totally-bogus"}, admin_l["token"])
+        self.assertEqual(st, 400)
+        st, _ = self.req("PATCH", "/api/admin/settings", {"allow_new_registrations": "maybe"}, admin_l["token"])
+        self.assertEqual(st, 400)
+
+        # Uploaded files are served inside a script-proof sandbox
+        class _StubHandler(EulerRequestHandler):
+            def __init__(self):
+                self.sent = {}
+                self.wfile = BytesIO()
+            def send_response(self, code, message=None):
+                self.sent["code"] = code
+            def send_header(self, k, v):
+                self.sent[k] = v
+            def end_headers(self):
+                pass
+        h = _StubHandler()
+        seed = UPLOADS_DIR / "seed_quadratic_factoring.svg"
+        h._send_file(seed, sandbox=True)
+        self.assertIn("sandbox", h.sent.get("Content-Security-Policy", ""))
+        self.assertEqual(h.sent.get("X-Content-Type-Options"), "nosniff")
+
+        # Production bootstrap: NO hardcoded password and NO demo accounts
+        import sqlite3 as _sq
+        prod_db = Path(_TMP_DIR.name) / "prod_like.db"
+        with patch.dict(os.environ, {"EULER_SEED_DEMO": "", "EULER_ADMIN_PASSWORD": ""}):
+            _init_db(prod_db)
+        conn = _sq.connect(str(prod_db))
+        conn.row_factory = _sq.Row
+        users = conn.execute("SELECT username, role, password_hash FROM users").fetchall()
+        conn.close()
+        self.assertEqual([u["username"] for u in users], ["admin"])
+        self.assertFalse(verify_password("Admin@1234!", users[0]["password_hash"]))
+
+        # ...and an explicit EULER_ADMIN_PASSWORD is honoured (weak ones are refused)
+        env_db = Path(_TMP_DIR.name) / "env_pw.db"
+        with patch.dict(os.environ, {"EULER_SEED_DEMO": "", "EULER_ADMIN_PASSWORD": "Render#Secret2026"}):
+            _init_db(env_db)
+        conn = _sq.connect(str(env_db))
+        conn.row_factory = _sq.Row
+        h_ = conn.execute("SELECT password_hash FROM users WHERE role='admin'").fetchone()["password_hash"]
+        conn.close()
+        self.assertTrue(verify_password("Render#Secret2026", h_))
+        weak_db = Path(_TMP_DIR.name) / "weak_pw.db"
+        with patch.dict(os.environ, {"EULER_SEED_DEMO": "", "EULER_ADMIN_PASSWORD": "weak"}):
+            with self.assertRaises(RuntimeError):
+                _init_db(weak_db)
+
+    def test_13_step_to_graph_highlighting_wired(self):
+        graphing = (STATIC_DIR / "js" / "graphing.js").read_text(encoding="utf-8")
+        app_js = (STATIC_DIR / "js" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("export function highlightGraphForStep", graphing)
+        self.assertIn("highlightGraphForStep(host,", app_js)
+        self.assertIn("step-active", app_js)
+        index_html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn("image/svg+xml", index_html.split('id="upload-file-input"')[1].split("/>")[0])
 
     def test_09_multi_provider_auto_routing_failover_and_test_endpoint(self):
         from unittest.mock import patch

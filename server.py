@@ -100,7 +100,7 @@ class EulerRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def _send_file(self, filepath: Path, cache_control: str = "no-cache") -> None:
+    def _send_file(self, filepath: Path, cache_control: str = "no-cache", sandbox: bool = False) -> None:
         if not filepath.exists() or not filepath.is_file():
             self._send_json(404, {"ok": False, "error": "File not found."})
             return
@@ -111,6 +111,9 @@ class EulerRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", cache_control)
         self.send_header("X-Content-Type-Options", "nosniff")
+        if sandbox:
+            # Defense in depth: uploaded files can never run scripts in the app's origin.
+            self.send_header("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox")
         self.end_headers()
         self.wfile.write(data)
 
@@ -133,8 +136,8 @@ class EulerRequestHandler(BaseHTTPRequestHandler):
             if path.startswith("/uploads/"):
                 rel = path[len("/uploads/"):].lstrip("/")
                 target = (UPLOADS_DIR / rel).resolve()
-                if str(target).startswith(str(UPLOADS_DIR.resolve())):
-                    self._send_file(target, cache_control="public, max-age=3600")
+                if target.is_relative_to(UPLOADS_DIR.resolve()):
+                    self._send_file(target, cache_control="public, max-age=3600", sandbox=True)
                     return
                 self._send_json(403, {"ok": False, "error": "Forbidden path."})
                 return
@@ -144,7 +147,7 @@ class EulerRequestHandler(BaseHTTPRequestHandler):
                 return
             rel = path.lstrip("/")
             candidate = (STATIC_DIR / rel).resolve()
-            if str(candidate).startswith(str(STATIC_DIR.resolve())) and candidate.is_file():
+            if candidate.is_relative_to(STATIC_DIR.resolve()) and candidate.is_file():
                 self._send_file(candidate)
                 return
             # SPA fallback

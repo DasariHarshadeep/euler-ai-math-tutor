@@ -16,8 +16,24 @@ MIME_TO_EXT = {
     "image/jpg": ".jpg",
     "image/webp": ".webp",
     "image/gif": ".gif",
-    "image/svg+xml": ".svg",
 }
+
+# SECURITY: user uploads are raster images only (SVG can embed <script> => stored XSS). Verify real magic bytes.
+_MAGIC_SIGNATURES = {
+    ".png": (b"\x89PNG\r\n\x1a\n",),
+    ".jpg": (b"\xff\xd8\xff",),
+    ".gif": (b"GIF87a", b"GIF89a"),
+    ".webp": (b"RIFF",),
+}
+
+
+def _looks_like_image(ext: str, data: bytes) -> bool:
+    sigs = _MAGIC_SIGNATURES.get(ext, ())
+    if not any(data.startswith(s) for s in sigs):
+        return False
+    if ext == ".webp" and data[8:12] != b"WEBP":
+        return False
+    return True
 
 
 def _err(status: int, message: str) -> Tuple[int, Dict[str, Any]]:
@@ -113,6 +129,8 @@ def handle_upload_solution(user: Dict[str, Any], body: Dict[str, Any]) -> Tuple[
 
     if len(raw_bytes) < 32:
         return _err(400, "Image file is empty or too small.")
+    if not _looks_like_image(ext, raw_bytes):
+        return _err(400, "File content does not match a real PNG, JPG, WEBP, or GIF image.")
     if len(raw_bytes) > MAX_UPLOAD_BYTES:
         return _err(413, f"Image exceeds the maximum allowed size ({MAX_UPLOAD_BYTES // (1024*1024)} MB).")
 
