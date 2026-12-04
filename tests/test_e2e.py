@@ -768,49 +768,54 @@ class EulerAIE2ETests(unittest.TestCase):
         from app.archive_search import search_math_archives
         from app.tutor_ai import detect_exam_level, solve_with_full_pedagogy
 
-        # 1. Standard school questions must NOT falsely trigger JEE/Olympiad mode
-        self.assertEqual(detect_exam_level("Solve x^2 - 5x + 6 = 0", "standard"), ("standard", False))
-        self.assertEqual(detect_exam_level("What is 15% of 240?", "standard"), ("standard", False))
-        self.assertEqual(detect_exam_level("Find roots", "jee"), ("jee", False))
-        self.assertEqual(detect_exam_level("Prove that for positive reals a, b, c, (a+b+c)(1/a+1/b+1/c) >= 9", "standard")[0], "olympiad")
+        # 1. Auto-detection accurately separates School vs JEE vs Math Olympiad with zero manual switch
+        self.assertEqual(detect_exam_level("Solve x^2 - 5x + 6 = 0"), ("standard", False))
+        self.assertEqual(detect_exam_level("What is 15% of 240?"), ("standard", False))
+        self.assertEqual(detect_exam_level("integrate sin(x)/(sin(x)+cos(x)) from 0 to pi/2"), ("jee", True))
+        self.assertEqual(detect_exam_level("Find the minimum value of x + 4/x for x > 0"), ("jee", True))
+        self.assertEqual(detect_exam_level("Prove that for positive reals a, b, c, (a+b+c)(1/a+1/b+1/c) >= 9"), ("olympiad", True))
 
         _, stu_l = self.req("POST", "/api/auth/login", {"username": "alex_math", "password": "Student@123!"})
         tok = stu_l["token"]
 
-        # 2. JEE King's Property definite integral solved via /api/tutor/solve with exam_level="jee"
+        # 2. School problem stays 'standard' with no archive clutter
+        st_s, s_res = self.req("POST", "/api/tutor/solve", {"problem": "Solve 3x - 7 = 14"}, tok)
+        self.assertEqual(st_s, 201, s_res)
+        self.assertEqual(s_res["messages"][1]["pedagogy"]["exam_level"], "standard")
+        self.assertEqual(s_res["messages"][1]["pedagogy"]["archive_references"], [])
+
+        # 3. JEE King's Property, AM-GM, and Vieta's Formulas auto-detect as 'jee' (NO exam_level param sent!)
         st, k_res = self.req("POST", "/api/tutor/solve", {
             "problem": "integrate sin(x)/(sin(x)+cos(x)) from 0 to pi/2",
-            "exam_level": "jee",
         }, tok)
         self.assertEqual(st, 201, k_res)
         asst_k = k_res["messages"][1]
         self.assertIn(r"\frac{\pi}{4}", asst_k["latex"])
         self.assertEqual(asst_k["pedagogy"]["exam_level"], "jee")
         self.assertTrue(asst_k["pedagogy"]["verification"]["verified"])
+        self.assertIn("checks_total", asst_k["pedagogy"]["verification"])
         self.assertGreaterEqual(len(asst_k["pedagogy"]["archive_references"]), 1)
         self.assertTrue(asst_k["pedagogy"].get("competitive_theorems"))
         self.assertIsNotNone(asst_k["graph"])
 
-        # 3. AM-GM minimum & Vieta's Formulas built-in competitive solvers
         st_am, am_res = self.req("POST", "/api/tutor/solve", {
             "problem": "Find the minimum value of x + 4/x for x > 0",
-            "exam_level": "jee",
         }, tok)
         self.assertEqual(st_am, 201, am_res)
         self.assertIn("4", am_res["messages"][1]["latex"])
+        self.assertEqual(am_res["messages"][1]["pedagogy"]["exam_level"], "jee")
         self.assertEqual(am_res["messages"][1]["graph"]["dimension"], "2d")
 
         st_v, v_res = self.req("POST", "/api/tutor/solve", {
             "problem": "If alpha and beta are roots of x^2 - 5x + 6 = 0, find alpha^2 + beta^2",
-            "exam_level": "jee",
         }, tok)
         self.assertEqual(st_v, 201, v_res)
         self.assertIn("13", v_res["messages"][1]["latex"])
+        self.assertEqual(v_res["messages"][1]["pedagogy"]["exam_level"], "jee")
 
-        # 4. Honest banner when NO AI key is set and Olympiad problem exceeds SymPy/offline CAS
+        # 4. Olympiad proof auto-detects 'olympiad' and shows honest Admin Console key notice (NO fake template)
         st_ol, ol_res = self.req("POST", "/api/tutor/solve", {
             "problem": "Prove that for positive reals a, b, c, (a+b+c)(1/a+1/b+1/c) >= 9",
-            "exam_level": "olympiad",
         }, tok)
         self.assertEqual(st_ol, 201, ol_res)
         ol_ped = ol_res["messages"][1]["pedagogy"]
@@ -852,13 +857,14 @@ class EulerAIE2ETests(unittest.TestCase):
                 self.assertEqual(refs[0]["source_type"], "live_web")
                 self.assertIn("artofproblemsolving.com/wiki/index.php/2019_IMO_Problems", refs[0]["url"])
 
-        # 6. Live AI prompt checks: JEE/Olympiad prompt instructs theorem zero-prior-knowledge explanation
+        # 6. Unified Neuro-Symbolic Live AI Prompt check (zero manual switches)
         captured_prompts = []
 
         def _capture_invoke(provider, api_key, model, prompt, temperature=0.25, timeout=20):
             captured_prompts.append(prompt)
             return json.dumps({
                 "topic": "Olympiad Inequality (Cauchy-Schwarz)",
+                "detected_exam_level": "olympiad",
                 "difficulty": "Advanced",
                 "summary": "Proved via Cauchy-Schwarz inequality in Engel form.",
                 "final_answer_latex": r"\text{Proved: } \ge 9",
@@ -890,18 +896,19 @@ class EulerAIE2ETests(unittest.TestCase):
             ai_sol = solve_with_full_pedagogy(
                 "Prove (a+b+c)(1/a+1/b+1/c) >= 9",
                 {"ai_provider": "gemini", "gemini_api_key": "AIzaSyTestCompetitive123"},
-                exam_level="olympiad",
             )
             self.assertTrue(captured_prompts)
             self.assertIn("King's Property", captured_prompts[0])
             self.assertIn("Cauchy-Schwarz", captured_prompts[0])
+            self.assertEqual(ai_sol["pedagogy"]["exam_level"], "olympiad")
             self.assertFalse(ai_sol["pedagogy"]["needs_ai_key"])
             self.assertEqual(ai_sol["pedagogy"]["competitive_theorems"][0]["name"], "Cauchy-Schwarz Inequality")
 
-        # 7. UI & CSS wiring checks
+        # 7. UI & CSS wiring checks: ZERO manual difficulty dropdown!
         index_html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
         app_js = (STATIC_DIR / "js" / "app.js").read_text(encoding="utf-8")
-        self.assertIn("exam-level-select", index_html)
+        self.assertNotIn("exam-level-select", index_html)
+        self.assertNotIn("exam-level-select", app_js)
         self.assertIn("Related Past Exam / Archive References", app_js)
         self.assertIn("ai-key-notice-banner", app_js)
 

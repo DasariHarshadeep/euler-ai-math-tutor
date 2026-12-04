@@ -139,9 +139,9 @@ def handle_external_solve(api_key_row: Dict[str, Any], body: Dict[str, Any]) -> 
         return 400, {"ok": False, "error": "Problem input exceeds 1,500 character limit."}
 
     include_community = bool(body.get("include_community", True))
-    exam_level = (body.get("exam_level") or "standard").strip().lower()
-    if exam_level not in ("standard", "jee", "olympiad"):
-        exam_level = "standard"
+    exam_level = (body.get("exam_level") or "auto").strip().lower()
+    if exam_level not in ("auto", "standard", "jee", "olympiad"):
+        exam_level = "auto"
 
     try:
         with db_session() as conn:

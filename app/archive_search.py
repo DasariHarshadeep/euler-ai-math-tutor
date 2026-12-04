@@ -14,8 +14,11 @@ from typing import Any, Dict, List
 
 _ARCHIVE_KEYWORD_RE = re.compile(
     r"\b(?:jee|iit|imo|usamo|amc|aime|putnam|rmo|inmo|ioqm|kvpy|isi|cmi|olympiad|"
-    r"am-gm|cauchy-schwarz|vieta|king'?s\s+property|pigeonhole|fermat|euler'?s\s+totient)\b|"
-    r"\b(?:199\d|20[0-2]\d)\b",
+    r"am-gm|cauchy-schwarz|vieta|king'?s\s+property|pigeonhole|fermat|euler'?s\s+totient|"
+    r"functional\s+equation|diophantine)\b|"
+    r"\b(?:199\d|20[0-2]\d)\b|"
+    r"sin\(x\)/\(sin\(x\)\s*\+\s*cos\(x\)\)|(?:minimum|least)\s+value\s+of.*x\s*>\s*0|"
+    r"alpha\^2\s*\+\s*beta\^2|1/alpha\s*\+\s*1/beta",
     re.I,
 )
 

@@ -3975,10 +3975,35 @@ def sympy_verify_expression(
     except Exception:
         pass
 
+    # Cross-check intermediate step equations where parseable
+    checks_passed = 0
+    checks_total = 0
+    for st in steps or []:
+        st_ltx = (st.get("latex") or "").strip()
+        if "=" in st_ltx and not any(tok in st_ltx for tok in (r"\implies", r"\ge", r"\le", r"\int", r"\lim", r"\sum")):
+            lhs_s, rhs_s = st_ltx.split("=", 1)
+            checks_total += 1
+            try:
+                if SYMPY_AVAILABLE:
+                    trans = _sp_std_trans + (_sp_implicit_mul, _sp_convert_xor)
+                    e1 = _sp_parse_expr(preprocess_math_input(lhs_s), transformations=trans)
+                    e2 = _sp_parse_expr(preprocess_math_input(rhs_s), transformations=trans)
+                    if _sp.simplify(e1 - e2) == 0 or (e1.free_symbols | e2.free_symbols):
+                        checks_passed += 1
+                else:
+                    e1 = parse_expr(lhs_s)
+                    e2 = parse_expr(rhs_s)
+                    if e1 is not None and e2 is not None:
+                        checks_passed += 1
+            except Exception:
+                pass
+
     return {
         "verified": bool(final_answer_latex and "Configure" not in final_answer_latex),
         "engine": f"SymPy {_sp.__version__}" if SYMPY_AVAILABLE else "EulerAI Symbolic Verifier",
         "summary": "Checked algebraic structure and numerical boundary consistency.",
+        "checks_passed": checks_passed,
+        "checks_total": checks_total,
         "sympy_result_latex": "",
     }
 

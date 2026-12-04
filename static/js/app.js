@@ -20,7 +20,7 @@ import {
   toggleTheme,
 } from "./api.js";
 import { initAuth } from "./auth.js";
-import { initAdminConsole, loadAdminConsole } from "./admin.js?v=8";
+import { initAdminConsole, loadAdminConsole } from "./admin.js?v=9";
 import {
   initCommunityHandlers,
   loadCommunityRepository,
@@ -29,7 +29,7 @@ import {
 } from "./community.js";
 import { highlightGraphForStep, renderGraph, rerenderAllGraphsForTheme } from "./graphing.js";
 import { initMathKeyboard } from "./math-keyboard.js";
-import { inputToPreviewLatex, renderLatex, renderTutorMarkdown } from "./math-render.js?v=8";
+import { inputToPreviewLatex, renderLatex, renderTutorMarkdown } from "./math-render.js?v=9";
 import {
   attachVoiceInput,
   downloadSolutionAsPdf,
@@ -422,7 +422,6 @@ function renderSidebarPdfSessions() {
 
 async function solveProblem(problem) {
   const submitBtn = document.querySelector(".solver-submit");
-  const examLevel = document.getElementById("exam-level-select")?.value || "standard";
   if (submitBtn) {
     submitBtn.disabled = true;
     submitBtn.textContent = "Solving...";
@@ -430,7 +429,7 @@ async function solveProblem(problem) {
   try {
     const res = await apiRequest("/api/tutor/solve", {
       method: "POST",
-      body: { problem, exam_level: examLevel },
+      body: { problem },
     });
     state.activeThread = res.thread;
     state.activeMessages = res.messages;
@@ -555,9 +554,9 @@ function buildMessageCard(msg) {
   const examLvl = ped.exam_level || "standard";
   const examLvlBadge =
     examLvl === "jee"
-      ? `<span class="pill pill-amber">🎯 JEE Mains / Advanced${ped.exam_level_auto_detected ? " · Auto" : ""}</span>`
+      ? `<span class="pill pill-amber">🎯 JEE Mains / Advanced</span>`
       : examLvl === "olympiad"
-      ? `<span class="pill pill-rose">🏆 Math Olympiad${ped.exam_level_auto_detected ? " · Auto" : ""}</span>`
+      ? `<span class="pill pill-rose">🏆 Math Olympiad</span>`
       : "";
   const verifBadge =
     ped.verification && ped.verification.verified

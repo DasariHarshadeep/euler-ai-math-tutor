@@ -109,13 +109,13 @@ def create_solved_thread(
     user: Dict[str, Any],
     problem: str,
     title_prefix: str = "",
-    exam_level: str = "standard",
+    exam_level: str = "auto",
 ) -> Dict[str, Any]:
     """Solve a single math problem with full zero-prior-knowledge pedagogy and persist thread."""
     with db_session() as conn:
         settings = get_settings(conn)
 
-    clean_level = exam_level if exam_level in ("standard", "jee", "olympiad") else "standard"
+    clean_level = exam_level if exam_level in ("auto", "standard", "jee", "olympiad") else "auto"
     sol = solve_with_full_pedagogy(problem, settings, exam_level=clean_level)
     now = utc_now()
     base_title = f"{title_prefix}{problem}" if title_prefix else problem
@@ -202,9 +202,9 @@ def create_solved_thread(
 
 def handle_solve(user: Dict[str, Any], body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     problem = (body.get("problem") or "").strip()
-    exam_level = (body.get("exam_level") or "standard").strip().lower()
-    if exam_level not in ("standard", "jee", "olympiad"):
-        exam_level = "standard"
+    exam_level = (body.get("exam_level") or "auto").strip().lower()
+    if exam_level not in ("auto", "standard", "jee", "olympiad"):
+        exam_level = "auto"
     if not problem:
         return _err(400, "Please enter a math problem or equation to solve.")
     if len(problem) > 1500:

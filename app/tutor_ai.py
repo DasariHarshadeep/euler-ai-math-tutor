@@ -26,25 +26,33 @@ from app.math_engine import (
 from app.pedagogy import _attach_interactive_sliders, enrich_solution_pedagogy
 
 
-VALID_EXAM_LEVELS = ("standard", "jee", "olympiad")
+VALID_EXAM_LEVELS = ("auto", "standard", "jee", "olympiad")
 
 
-def detect_exam_level(problem: str, requested_level: str = "standard") -> Tuple[str, bool]:
-    """Return (effective_exam_level, auto_detected) for Standard vs JEE vs Math Olympiad."""
-    req = (requested_level or "standard").strip().lower()
+def detect_exam_level(problem: str, requested_level: str = "auto") -> Tuple[str, bool]:
+    """Automatically classify Standard/School vs JEE Mains/Advanced vs Math Olympiad."""
+    req = (requested_level or "auto").strip().lower()
     if req in ("jee", "olympiad"):
         return req, False
 
     low = (problem or "").lower()
-    if re.search(
-        r"\b(?:olympiad|imo|usamo|putnam|inmo|rmo|ioqm|amc\s*(?:8|10|12)?|aime|pigeonhole|cauchy[- ]?schwarz|"
-        r"functional\s+equation)\b",
-        low,
-    ) or re.search(r"\bprove\s+that\b.*\b(?:positive|integer|prime|all|reals?|inequality)\b", low):
+    if (
+        re.search(
+            r"\b(?:olympiad|imo|usamo|putnam|inmo|rmo|ioqm|amc\s*(?:8|10|12)?|aime|pigeonhole|cauchy[- ]?schwarz|"
+            r"jensen'?s?|holder'?s?|functional\s+equation|diophantine|divisible\s+by|remainder\s+when|"
+            r"congruent|find\s+all\s+(?:functions|integer\s+solutions|primes))\b",
+            low,
+        )
+        or re.search(r"\b(?:prove|show)\s+that\b.*\b(?:positive|integer|prime|all|reals?|inequality|divides)\b", low)
+        or re.search(r"\b(?:prove|show)\s+that\b.*(?:>=|<=|>|<)", low)
+    ):
         return "olympiad", True
 
     if re.search(
-        r"\b(?:jee|iit-?jee|king'?s\s+property|vieta|am[- ]?gm)\b|sin\(x\)/\(sin\(x\)\s*\+\s*cos\(x\)\)",
+        r"\b(?:jee|iit-?jee|kvpy|isi|cmi|king'?s\s+property|vieta|am[- ]?gm|sum\s+and\s+product\s+of\s+roots|"
+        r"cube\s+roots\s+of\s+unity|de\s*moivre|eigenvalue|eccentricity|maximum\s+value\s+of)\b|"
+        r"sin\(x\)/\(sin\(x\)\s*\+\s*cos\(x\)\)|integrate.*from\s+0\s+to\s+pi/2|"
+        r"(?:minimum|least)\s+value\s+of.*x\s*>\s*0|alpha\^2\s*\+\s*beta\^2|1/alpha\s*\+\s*1/beta",
         low,
     ):
         return "jee", True
@@ -553,17 +561,24 @@ def _attach_competitive_and_archive_meta(
 def solve_with_full_pedagogy(
     problem: str,
     settings: Optional[Dict[str, str]] = None,
-    exam_level: str = "standard",
+    exam_level: str = "auto",
 ) -> Dict[str, Any]:
-    """Solve any math problem with zero-prior-knowledge pedagogy, 2D/3D/Complex graph, SymPy check, archives, and AI failover."""
+    """Unified auto-detect neuro-symbolic solver: School -> Multivariable Calculus -> JEE -> Math Olympiad."""
     eff_level, auto_detected = detect_exam_level(problem, exam_level)
+
+    sol = solve_math_problem(problem)
+    solved_offline = bool(sol.get("solved_offline", True))
+    if eff_level == "standard":
+        topic_low = (sol.get("topic") or "").lower()
+        if any(k in topic_low for k in ("king's property", "am-gm", "vieta", "de moivre")):
+            eff_level = "jee"
+            auto_detected = True
+
     try:
         archive_refs = search_math_archives(problem, eff_level)
     except Exception:
         archive_refs = []
 
-    sol = solve_math_problem(problem)
-    solved_offline = bool(sol.get("solved_offline", True))
     sol = enrich_solution_pedagogy(problem, sol)
 
     chain = build_failover_chain(settings, advance_rotation=False)
@@ -575,22 +590,20 @@ def solve_with_full_pedagogy(
             if solved_offline
             else "\nNote: Solve this custom problem completely from scratch with full mathematical rigor.\n"
         )
-        competitive_block = ""
-        if eff_level in ("jee", "olympiad"):
-            mode_title = "JEE Mains / Advanced" if eff_level == "jee" else "Math Olympiad (IMO / USAMO / INMO / Putnam)"
-            competitive_block = f"""
-COMPETITIVE EXAM MODE ACTIVE ({mode_title}):
-- Identify EVERY competitive-math theorem, identity, or trick needed (e.g., AM-GM Inequality, Cauchy-Schwarz, Vieta's Formulas, King's Property in definite integrals, Complex Rotation, Pigeonhole Principle, Modular Arithmetic, Titu's Lemma).
-- Explain each theorem from ZERO PRIOR KNOWLEDGE (what it states, why it applies here, exact symbol definitions) BEFORE using it.
-- Include `"competitive_theorems": [{{"name": "...", "zero_prior_explanation": "...", "why_chosen": "..."}}]` and `"exam_shortcut": "1-2 sentence exam-hall insight or sanity check"` in your JSON.
-"""
-        prompt = f"""Solve and teach this math problem with Zero-Prior-Knowledge rigor:
+        prompt = f"""Unified Neuro-Symbolic Math Tutor — automatically assess mathematical level (Standard / School, Multivariable Calculus, JEE Mains/Advanced, or Math Olympiad) and teach with Zero-Prior-Knowledge rigor:
 Problem: {problem}
-Exam Level: {eff_level.upper()}
-{ref_block}{competitive_block}
+Auto-Detected Baseline Level: {eff_level.upper()}
+{ref_block}
+UNIFIED RIGOR INSTRUCTIONS:
+- Identify what theorem(s) or competitive trick(s) this problem requires (e.g., AM-GM Inequality, Cauchy-Schwarz, Vieta's Formulas, King's Property in definite integrals, Complex Rotation, Pigeonhole Principle, Modular Arithmetic, or standard algebraic/calculus rules).
+- Explain EVERY formula, theorem, and symbol in plain English BEFORE applying it (Zero-Prior-Knowledge, zero baby talk).
+- Write explicit algebraic equations in each step so our SymPy symbolic verifier can cross-check your derivations.
+- For JEE / Olympiad problems, include `"competitive_theorems"` and `"exam_shortcut"` (leave empty list/string for basic school math).
+
 Return ONLY valid JSON (escape all backslashes in LaTeX as \\\\, no markdown fences) matching this exact schema:
 {{
   "topic": "Short topic name",
+  "detected_exam_level": "standard | jee | olympiad",
   "difficulty": "Beginner | Intermediate | Advanced",
   "summary": "2-sentence clear summary of the solution and key insight",
   "final_answer_latex": "Clean LaTeX of the final answer without surrounding $",
@@ -633,6 +646,16 @@ Return ONLY valid JSON (escape all backslashes in LaTeX as \\\\, no markdown fen
                 sol["final_answer_latex"] = parsed.get("final_answer_latex") or sol["final_answer_latex"]
                 sol["steps"] = parsed["steps"]
                 sol["solved_offline"] = True
+
+                ai_lvl = str(parsed.get("detected_exam_level") or "").strip().lower()
+                if ai_lvl in ("jee", "olympiad") and eff_level == "standard":
+                    eff_level = ai_lvl
+                    auto_detected = True
+                    if not archive_refs:
+                        try:
+                            archive_refs = search_math_archives(problem, eff_level)
+                        except Exception:
+                            archive_refs = []
 
                 # Auto-generate interactive 2D/3D/Complex graph from AI's graph_expression if local solver didn't produce one!
                 ai_graph_expr = (parsed.get("graph_expression") or "").strip()

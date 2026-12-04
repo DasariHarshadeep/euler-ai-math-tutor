@@ -6,7 +6,7 @@
   <title>EulerAI — AI Math Tutor & Community Knowledge App</title>
   <link rel="preconnect" href="https://cdn.jsdelivr.net" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
-  <link rel="stylesheet" href="/css/styles.css?v=8" />
+  <link rel="stylesheet" href="/css/styles.css?v=9" />
   <script>
     (function () {
       var t = localStorage.getItem("eulerai_theme") || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
@@ -298,11 +298,6 @@
               <button type="button" id="btn-toggle-keyboard" class="icon-btn kb-toggle" title="Toggle Interactive Math Keyboard">
                 ∑√π
               </button>
-              <select id="exam-level-select" class="exam-level-select" title="Choose difficulty &amp; exam mode: Standard, JEE Mains/Advanced, or Math Olympiad" aria-label="Difficulty / Exam Level">
-                <option value="standard">📚 Standard / School</option>
-                <option value="jee">🎯 JEE Mains / Advanced</option>
-                <option value="olympiad">🏆 Math Olympiad</option>
-              </select>
               <button type="submit" class="btn btn-primary solver-submit">Solve</button>
             </form>
 
@@ -680,6 +675,6 @@
   <div id="toast-container" class="toast-container"></div>
 
   <!-- Modular ES6 Frontend Scripts -->
-  <script type="module" src="/js/app.js?v=8"></script>
+  <script type="module" src="/js/app.js?v=9"></script>
 </body>
 </html>
