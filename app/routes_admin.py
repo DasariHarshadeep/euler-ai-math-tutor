@@ -501,7 +501,7 @@ def handle_admin_update_settings(user: Dict[str, Any], body: Dict[str, Any]) -> 
                 raw_k = str(body.get(field) or "").strip()
                 if raw_k:
                     updates[field] = raw_k
-                    if "ai_provider" not in updates:
+                    if updates.get("ai_provider") in (None, "", "builtin"):
                         updates["ai_provider"] = "auto"
 
     if not updates:

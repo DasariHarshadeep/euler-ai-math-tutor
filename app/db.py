@@ -353,6 +353,20 @@ def init_db(db_path: Optional[Path] = None) -> None:
                 "INSERT OR IGNORE INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)",
                 (k, v, now),
             )
+        # Upgrade legacy default ('builtin' + 'euler-symbolic-v2') to 'auto' so env var or Admin Console keys take effect automatically
+        conn.execute(
+            """
+            UPDATE app_settings
+            SET value = 'auto', updated_at = ?
+            WHERE key = 'ai_provider' AND value = 'builtin'
+              AND EXISTS (SELECT 1 FROM app_settings WHERE key = 'ai_model' AND value = 'euler-symbolic-v2')
+            """,
+            (now,),
+        )
+        conn.execute(
+            "UPDATE app_settings SET value = 'gemini-2.5-flash', updated_at = ? WHERE key = 'ai_model' AND value = 'euler-symbolic-v2'",
+            (now,),
+        )
 
         # Ensure exactly 1 Primary Admin exists on fresh DB.
         # SECURITY: never ship a hardcoded admin password to production.

@@ -20,7 +20,7 @@ import {
   toggleTheme,
 } from "./api.js";
 import { initAuth } from "./auth.js";
-import { initAdminConsole, loadAdminConsole } from "./admin.js";
+import { initAdminConsole, loadAdminConsole } from "./admin.js?v=6";
 import {
   initCommunityHandlers,
   loadCommunityRepository,
@@ -29,7 +29,7 @@ import {
 } from "./community.js";
 import { highlightGraphForStep, renderGraph, rerenderAllGraphsForTheme } from "./graphing.js";
 import { initMathKeyboard } from "./math-keyboard.js";
-import { inputToPreviewLatex, renderLatex, renderTutorMarkdown } from "./math-render.js";
+import { inputToPreviewLatex, renderLatex, renderTutorMarkdown } from "./math-render.js?v=7";
 import {
   attachVoiceInput,
   downloadSolutionAsPdf,

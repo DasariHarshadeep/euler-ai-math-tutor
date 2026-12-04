@@ -686,6 +686,81 @@ class EulerAIE2ETests(unittest.TestCase):
         self.assertEqual(st_adm, 400)  # No Groq key configured -> clear diagnostic error
         self.assertIn("No API key configured", res_adm["error"])
 
+    def test_14_custom_questions_across_all_math_domains(self):
+        from app.math_engine import solve_math_problem
+
+        cases = [
+            ("Solve the equation 3x - 7 = 14?", "x = 7", "2d"),
+            ("Factor x^2 - 9", "(x - 3)(x + 3)", "2d"),
+            ("Expand (x + 3)(x - 4)", "x^{2} - x - 12", "2d"),
+            ("Solve |2x - 3| = 7", "x = -2,\\; x = 5", "2d"),
+            ("Solve 2^x = 16", "x = 4", "2d"),
+            ("Solve sqrt(x + 5) = 4", "x = 11", "2d"),
+            ("What is sin(30 degrees) + cos(60 degrees)?", "1", None),
+            ("Convert 180 degrees to radians", "\\pi", None),
+            ("Solve sin(x) = 0.5", "\\frac{\\pi}{6}", "2d"),
+            ("What is the derivative of (x+1)(x-1)?", "f'(x) =", "2d"),
+            ("Evaluate the integral of e^(2x) from 0 to 1", "3.1945", "2d"),
+            ("Find the limit of (x^2 - 9)/(x - 3) as x approaches 3", "6", "2d"),
+            ("det([[1,2,3],[0,4,5],[1,0,6]])", "\\det(A) = 22", None),
+            ("[[1,2],[3,4]] * [[5,6],[7,8]]", "19 & 22", None),
+            ("magnitude of <3, 4, 12>", "13", "3d"),
+            ("Find the area of a circle with radius 7", "49\\pi", "2d"),
+            ("Distance between (1, 2) and (4, 6)", "d = 5", "2d"),
+            ("Equation of the line through (1, 2) and (3, 6)", "y = 2x", "2d"),
+            ("Calculate 10 choose 3", "120", None),
+            ("Find the mean and standard deviation of 4, 8, 6, 5, 3", "\\bar{x} = \\frac{26}{5}", "2d"),
+            ("What is the probability of rolling a sum of 7 with two dice?", "\\frac{1}{6}", None),
+            ("A bag has 3 red balls and 5 blue balls. What is the probability of drawing a red ball?", "\\frac{3}{8}", "2d"),
+            ("A train travels 180 km in 3 hours. What is its speed?", "v = 60", "2d"),
+            ("A shirt costs $80 and is on sale for 25% off. What is the sale price?", "60", None),
+            ("If 3 apples cost $6, how much do 7 apples cost?", "14", None),
+            ("Find two numbers whose sum is 20 and difference is 4.", "x = 12,\\quad y = 8", "2d"),
+        ]
+        for query, expected_substr, expected_dim in cases:
+            res = solve_math_problem(query)
+            self.assertTrue(res.get("solved_offline"), f"Failed offline solve for: {query} -> {res}")
+            self.assertIn(expected_substr, res["final_answer_latex"], f"Wrong answer for {query}: {res['final_answer_latex']}")
+            if expected_dim is not None:
+                self.assertIsNotNone(res.get("graph"), f"Expected {expected_dim} graph for: {query}")
+                self.assertEqual(res["graph"]["dimension"], expected_dim, f"Graph dim mismatch for: {query}")
+
+    def test_15_honest_offline_limit_and_live_ai_latex_json_parsing(self):
+        from unittest.mock import patch
+        from app.tutor_ai import _parse_llm_json, build_failover_chain, solve_with_full_pedagogy
+
+        # 1. Open-ended proof exceeds offline CAS -> honest AI-key prompt (NO 'General Math Guidance')
+        res = solve_with_full_pedagogy("Prove that there are infinitely many prime numbers", {"ai_provider": "builtin"})
+        self.assertFalse(res.get("solved_offline"))
+        self.assertNotEqual(res.get("topic"), "General Math Guidance")
+        self.assertIn("Offline Limit", res.get("topic"))
+        self.assertIn("GEMINI_API_KEY", res["steps"][1]["explanation"])
+
+        # 2. If GEMINI_API_KEY is set in env vars, build_failover_chain routes to Gemini even with legacy 'builtin' DB value
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "AIzaSyEnvPriorityKey9999"}):
+            chain = build_failover_chain({"ai_provider": "builtin"}, advance_rotation=False)
+            self.assertEqual([p for p, _, _ in chain], ["gemini"])
+
+        # 3. Robust parser rescues unescaped LaTeX backslashes (\frac, \text, \right, \sqrt) in fenced LLM JSON
+        fenced_latex_json = (
+            "```json\n"
+            "{\n"
+            '  "topic": "Calculus",\n'
+            '  "difficulty": "Intermediate",\n'
+            '  "summary": "Evaluate using \\frac{1}{2} factor.",\n'
+            '  "final_answer_latex": "\\frac{1}{2} \\text{ rad} + \\sqrt{3} \\right)",\n'
+            '  "steps": [{"title": "Simplify", "tool_used": "Rule", "explanation": "Use \\theta", "why_detail": "Clear", "latex": "\\begin{pmatrix} 1 \\\\ 2 \\end{pmatrix}"}]\n'
+            "}\n"
+            "```"
+        )
+        parsed = _parse_llm_json(fenced_latex_json)
+        self.assertIsNotNone(parsed)
+        self.assertIn(r"\frac{1}{2}", parsed["final_answer_latex"])
+        self.assertIn(r"\text{ rad}", parsed["final_answer_latex"])
+        self.assertIn(r"\right)", parsed["final_answer_latex"])
+        self.assertIn(r"\sqrt{3}", parsed["final_answer_latex"])
+        self.assertIn(r"\begin{pmatrix}", parsed["steps"][0]["latex"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

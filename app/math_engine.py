@@ -38,16 +38,65 @@ UNICODE_REPLACEMENTS = {
     "≤": "<=",
     "≥": ">=",
     "≠": "!=",
+    "→": "->",
+    "⇒": "=>",
     "√": "sqrt",
+    "∛": "cbrt",
     "∫": "integrate ",
     "∑": "sum ",
     "∂": "d",
-    "°": " deg",
 }
 
 
+def _strip_matching_outer_parens(s: str) -> str:
+    """Strip outer (...) ONLY if index 0 pairs with index len(s)-1 (never breaking (a)(b))."""
+    s = s.strip()
+    while len(s) >= 2 and s.startswith("(") and s.endswith(")"):
+        depth = 0
+        matched_end = True
+        for i, ch in enumerate(s):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+            if depth == 0 and i < len(s) - 1:
+                matched_end = False
+                break
+        if matched_end and depth == 0:
+            s = s[1:-1].strip()
+        else:
+            break
+    return s
+
+
+def _strip_question_wrappers(text: str, strip_action_verbs: bool = True) -> str:
+    """Strip conversational wrappers ('What is ...?', 'Solve the equation ...') cleanly."""
+    s = (text or "").strip().rstrip("?.!").strip()
+    s = re.sub(
+        r"^(?:can\s+you\s+|could\s+you\s+|please\s+|how\s+(?:do|can|would)\s+(?:i|you|we)\s+)?",
+        "",
+        s,
+        flags=re.I,
+    ).strip()
+    s = re.sub(
+        r"^(?:what\s+is(?:\s+the)?|what's(?:\s+the)?|find\s+(?:the\s+value\s+of|the\s+roots?\s+of|the\s+zeros?\s+of|the\s+solutions?\s+(?:to|of)|the)?|"
+        r"determine\s+(?:the\s+value\s+of|the)?)\s+",
+        "",
+        s,
+        flags=re.I,
+    ).strip()
+    if strip_action_verbs:
+        s = re.sub(
+            r"^(?:solve\s+(?:the\s+(?:following\s+)?equation|for\s+[a-z]\s*:)?|calculate(?:\s+the)?|compute(?:\s+the)?|evaluate(?:\s+the)?|simplify|graph|plot|sketch)\s*(?:for\s+[a-z]\s*:\s*)?",
+            "",
+            s,
+            flags=re.I,
+        ).strip()
+    return s
+
+
 def preprocess_math_input(text: str) -> str:
-    """Convert common LaTeX and Unicode math notations into clean parseable math text."""
+    """Convert common LaTeX, degrees, abs bars, log_b, and Unicode notations into parseable math text."""
     s = (text or "").strip()
     s = s.replace("$", "")
     for k, v in UNICODE_REPLACEMENTS.items():
@@ -70,10 +119,17 @@ def preprocess_math_input(text: str) -> str:
     s = re.sub(r"\\(sin|cos|tan|sec|csc|cot|asin|acos|atan|sinh|cosh|tanh|ln|log|exp|lim)\b", r"\1", s)
     s = s.replace(r"\pi", "pi").replace(r"\theta", "theta").replace(r"\cdot", "*").replace(r"\times", "*")
     s = s.replace(r"\le", "<=").replace(r"\ge", ">=").replace(r"\neq", "!=").replace(r"\infty", "oo")
-    s = s.replace(r"\int", "integrate ").replace(r"\sum", "sum ")
+    s = s.replace(r"\int", "integrate ").replace(r"\sum", "sum ").replace(r"\to", "->")
     # Convert ^{...} to ^(...)
     s = re.sub(r"\^\{([^{}]+)\}", r"^(\1)", s)
     s = s.replace("{", "(").replace("}", ")")
+    # log_b(x) or log2(x) -> (ln(x)/ln(b))
+    s = re.sub(r"\blog_?\(?(\d+(?:\.\d+)?)\)?\s*\(([^()]+)\)", r"(ln(\2)/ln(\1))", s, flags=re.I)
+    # Absolute value bars |expr| -> abs(expr)
+    s = re.sub(r"\|([^|]+)\|", r"abs(\1)", s)
+    # Convert inline angles in degrees like sin(30 degrees) or cos(45°) -> sin(((30)*pi/180))
+    if not re.search(r"\bto\s+radians?\b|\bto\s+degrees?\b|\bin\s+radians?\b", s, re.I):
+        s = re.sub(r"(\d+(?:\.\d+)?)\s*(?:°|\bdegrees?\b|\bdeg\b)", r"((\1)*pi/180)", s, flags=re.I)
     return s.strip()
 
 
@@ -147,7 +203,7 @@ def fmt_complex_latex(z: complex) -> str:
 KNOWN_FUNCS = {
     "sin", "cos", "tan", "sec", "csc", "cot",
     "asin", "acos", "atan", "sinh", "cosh", "tanh",
-    "exp", "ln", "log", "sqrt", "abs",
+    "exp", "ln", "log", "sqrt", "cbrt", "abs",
 }
 
 
@@ -375,6 +431,8 @@ class Func(Expr):
             outer = BinOp("/", Num(1.0), BinOp("*", u, Func("ln", Num(10.0))))
         elif n == "sqrt":
             outer = BinOp("/", Num(1.0), BinOp("*", Num(2.0), Func("sqrt", u)))
+        elif n == "cbrt":
+            outer = BinOp("/", Num(1.0), BinOp("*", Num(3.0), BinOp("^", Func("cbrt", u), Num(2.0))))
         elif n == "asin":
             outer = BinOp("/", Num(1.0), Func("sqrt", BinOp("-", Num(1.0), BinOp("^", u, Num(2.0)))))
         elif n == "acos":
@@ -428,6 +486,10 @@ class Func(Expr):
             if abs(v.imag) < 1e-12 and v.real >= 0:
                 return complex(math.sqrt(v.real), 0.0)
             return cmath.sqrt(v)
+        if n == "cbrt":
+            if abs(v.imag) < 1e-12:
+                return complex(math.copysign(abs(v.real) ** (1.0 / 3.0), v.real), 0.0)
+            return v ** (1.0 / 3.0)
         if n == "abs":
             return complex(abs(v), 0.0)
         raise ValueError(f"Unknown function {n}")
@@ -435,6 +497,8 @@ class Func(Expr):
     def to_latex(self, parent_prec: int = 0) -> str:
         if self.name == "sqrt":
             return f"\\sqrt{{{self.arg.to_latex(0)}}}"
+        if self.name == "cbrt":
+            return f"\\sqrt[3]{{{self.arg.to_latex(0)}}}"
         if self.name == "abs":
             return f"\\left|{self.arg.to_latex(0)}\\right|"
         if self.name == "exp":
@@ -443,6 +507,34 @@ class Func(Expr):
 
     def to_plain(self, parent_prec: int = 0) -> str:
         return f"{self.name}({self.arg.to_plain(0)})"
+
+    def vars(self) -> set:
+        return self.arg.vars()
+
+
+@dataclass(frozen=True)
+class Fact(Expr):
+    arg: Expr
+
+    def diff(self, var: str) -> Expr:
+        return Num(0.0)
+
+    def eval_c(self, env: Dict[str, complex]) -> complex:
+        v = self.arg.eval_c(env)
+        if abs(v.imag) > 1e-9 or v.real < 0:
+            raise ValueError("Factorial requires a non-negative real number")
+        if abs(v.real - round(v.real)) < 1e-9:
+            return complex(float(math.factorial(int(round(v.real)))), 0.0)
+        return complex(math.gamma(v.real + 1.0), 0.0)
+
+    def to_latex(self, parent_prec: int = 0) -> str:
+        inner = self.arg.to_latex(4)
+        if isinstance(self.arg, (BinOp, Neg)):
+            return f"\\left({inner}\\right)!"
+        return f"{inner}!"
+
+    def to_plain(self, parent_prec: int = 0) -> str:
+        return f"{self.arg.to_plain(4)}!"
 
     def vars(self) -> set:
         return self.arg.vars()
@@ -466,6 +558,8 @@ def simplify(e: Expr) -> Expr:
         if e.name == "ln" and isinstance(a, Var) and a.name == "e":
             return Num(1.0)
         return Func(e.name, a)
+    if isinstance(e, Fact):
+        return Fact(simplify(e.arg))
     if isinstance(e, BinOp):
         l = simplify(e.left)
         r = simplify(e.right)
@@ -583,6 +677,10 @@ def _tokenize(expr_str: str) -> List[Tuple[str, str]]:
                 tokens.append(("VAR", word))
             i = j
             continue
+        if ch == "!" and (i + 1 >= n or s[i + 1] != "="):
+            tokens.append(("FACT", "!"))
+            i += 1
+            continue
         if ch in "+-*/^()":
             tokens.append((ch, ch))
             i += 1
@@ -595,7 +693,7 @@ def _tokenize(expr_str: str) -> List[Tuple[str, str]]:
         if out:
             prev_t = out[-1][0]
             curr_t = tok[0]
-            if prev_t in ("NUM", "VAR", ")") and curr_t in ("VAR", "FUNC", "(", "NUM"):
+            if prev_t in ("NUM", "VAR", ")", "FACT") and curr_t in ("VAR", "FUNC", "(", "NUM"):
                 if not (prev_t == "NUM" and curr_t == "NUM"):
                     out.append(("*", "*"))
         out.append(tok)
@@ -651,12 +749,19 @@ class _Parser:
         return self.parse_pow()
 
     def parse_pow(self) -> Expr:
-        base = self.parse_primary()
+        base = self.parse_postfix()
         if self.peek() and self.peek()[0] == "^":
             self.consume()
             exp = self.parse_unary()
             return BinOp("^", base, exp)
         return base
+
+    def parse_postfix(self) -> Expr:
+        node = self.parse_primary()
+        while self.peek() and self.peek()[0] == "FACT":
+            self.consume()
+            node = Fact(node)
+        return node
 
     def parse_primary(self) -> Expr:
         tok = self.peek()
@@ -1021,14 +1126,16 @@ def build_3d_surface_graph(
 def _solve_word_problem(raw: str) -> Optional[Dict[str, Any]]:
     low = raw.lower()
     words = raw.split()
-    # Short percentage questions ("What is 15% of 240") are valid word problems too
-    if len(words) < 6 and not re.search(r"\d+(?:\.\d+)?\s*%\s*(?:of|off)\s*\$?\d", low):
+    # Short percentage questions ("What is 15% of 240", "increase 200 by 15%") are valid word problems too
+    if len(words) < 5 and not re.search(r"\d+(?:\.\d+)?\s*%", low):
         return None
 
     # 1. Compound / Simple Interest
     if "interest" in low or "compounded" in low:
-        nums = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", raw)]
-        p_match = re.search(r"\$\s*(\d+(?:,\d{3})*(?:\.\d+)?)", raw)
+        p_match = re.search(r"\$\s*(\d+(?:,\d{3})*(?:\.\d+)?)", raw) or re.search(
+            r"(?:principal(?:\s+of)?|invest(?:ed)?|deposit(?:ed)?|loan(?:\s+of)?)\s*(?:\$|\s)\s*(\d+(?:,\d{3})*(?:\.\d+)?)",
+            low,
+        )
         r_match = re.search(r"(\d+(?:\.\d+)?)\s*%", raw)
         t_match = re.search(r"(\d+(?:\.\d+)?)\s*(?:years?|yrs?)", low)
         if p_match and r_match and t_match:
@@ -1081,11 +1188,11 @@ def _solve_word_problem(raw: str) -> Optional[Dict[str, Any]]:
                     "graph": None,
                 }
 
-    # 2. Distance / Speed / Time
-    if any(k in low for k in ("mph", "km/h", "kmh", "m/s", "speed", "travels", "train", "car")):
+    # 2. Distance / Speed / Time (solve for distance, time, OR speed)
+    if any(k in low for k in ("mph", "km/h", "kmh", "m/s", "speed", "velocity", "travels", "travelled", "traveled", "train", "car", "walks", "runs", "flies")):
         speed_m = re.search(r"(\d+(?:\.\d+)?)\s*(mph|km/h|kmh|m/s|miles per hour|kilometers per hour)", low)
         time_m = re.search(r"(\d+(?:\.\d+)?)\s*(hours?|hrs?|minutes?|mins?|seconds?|secs?)", low)
-        dist_m = re.search(r"(\d+(?:\.\d+)?)\s*(miles?|km|kilometers?|meters?|m\b)", low)
+        dist_m = re.search(r"(\d+(?:\.\d+)?)\s*(miles?|km|kilometers?|kilometres?|meters?|metres?|m\b)", low)
         if speed_m and time_m and not dist_m:
             v = float(speed_m.group(1))
             t = float(time_m.group(1))
@@ -1117,24 +1224,121 @@ def _solve_word_problem(raw: str) -> Optional[Dict[str, Any]]:
         if dist_m and speed_m and not time_m:
             d = float(dist_m.group(1))
             v = float(speed_m.group(1))
-            t = d / v
+            if v != 0:
+                t = d / v
+                return {
+                    "topic": "Kinematics & Rate Word Problem",
+                    "difficulty": "Beginner",
+                    "final_answer_latex": f"t = {fmt_num(t)}\\;\\text{{hours}}",
+                    "summary": f"Covering {fmt_num_plain(d)} at speed {fmt_num_plain(v)} takes {fmt_num_plain(t)} time units.",
+                    "steps": [
+                        {"title": "Identify distance and speed", "explanation": f"Distance d = {fmt_num_plain(d)}, speed v = {fmt_num_plain(v)}.", "latex": f"d = {fmt_num(d)},\\; v = {fmt_num(v)}"},
+                        {"title": "Rearrange d = v · t for time", "explanation": "Divide both sides by speed v.", "latex": f"t = \\frac{{d}}{{v}} = \\frac{{{fmt_num(d)}}}{{{fmt_num(v)}}} = {fmt_num(t)}"},
+                    ],
+                    "graph": None,
+                }
+        if dist_m and time_m and not speed_m:
+            d = float(dist_m.group(1))
+            t = float(time_m.group(1))
+            if t != 0:
+                d_u_raw = dist_m.group(2)
+                t_u_raw = time_m.group(2)
+                d_unit = "miles" if "mile" in d_u_raw else ("km" if "km" in d_u_raw or "kilom" in d_u_raw else "m")
+                if "hr" in t_u_raw or "hour" in t_u_raw:
+                    t_hr, speed_unit = t, ("mph" if d_unit == "miles" else ("km/h" if d_unit == "km" else "m/h"))
+                elif "min" in t_u_raw and d_unit in ("km", "miles"):
+                    t_hr = t / 60.0
+                    speed_unit = "mph" if d_unit == "miles" else "km/h"
+                else:
+                    t_hr = t
+                    speed_unit = "m/s" if ("sec" in t_u_raw and d_unit == "m") else f"{d_unit}/{t_u_raw}"
+                v = d / t_hr
+                xs = [round(t_hr * k / 20, 3) for k in range(21)]
+                ys = [round(v * xv, 3) for xv in xs]
+                return {
+                    "topic": "Kinematics & Rate Word Problem",
+                    "difficulty": "Beginner",
+                    "final_answer_latex": f"v = {fmt_num(v)}\\;\\text{{{speed_unit}}}",
+                    "summary": f"Covering {fmt_num_plain(d)} {d_unit} in {fmt_num_plain(t)} {t_u_raw} requires an average speed of {fmt_num_plain(v)} {speed_unit}.",
+                    "steps": [
+                        {"title": "Identify distance and elapsed time", "explanation": f"Distance d = {fmt_num_plain(d)} {d_unit}, time t = {fmt_num_plain(t)} {t_u_raw}.", "latex": f"d = {fmt_num(d)},\\; t = {fmt_num(t_hr)}"},
+                        {"title": "Apply the Average Speed Formula", "explanation": "Speed equals total distance divided by elapsed time.", "latex": r"v = \frac{d}{t}"},
+                        {"title": "Compute the average speed", "explanation": f"Divide {fmt_num_plain(d)} by {fmt_num_plain(t_hr)}.", "latex": f"v = \\frac{{{fmt_num(d)}}}{{{fmt_num(t_hr)}}} = {fmt_num(v)}\\;\\text{{{speed_unit}}}"},
+                    ],
+                    "graph": build_2d_graph(
+                        f"Motion Profile (v = {fmt_num_plain(v)} {speed_unit})",
+                        [{"name": f"d(t) = {fmt_num_plain(v)}t", "x": xs, "y": ys, "color": "#6366f1"}],
+                        [{"x": round(t_hr, 3), "y": round(d, 3), "label": f"({fmt_num_plain(t_hr)}, {fmt_num_plain(d)} {d_unit})", "kind": "extremum"}],
+                        x_label="Time",
+                        y_label=f"Distance ({d_unit})",
+                    ),
+                }
+
+    # 3. Percentage word problems ("15% of 240", "$80 ... 25% off", "increase 200 by 15%", "what percent of 80 is 20")
+    what_pct = re.search(r"what\s+(?:percent|%)\s+of\s+\$?(\d+(?:\.\d+)?)\s+is\s+\$?(\d+(?:\.\d+)?)", low)
+    if what_pct:
+        base, part = float(what_pct.group(1)), float(what_pct.group(2))
+        if base != 0:
+            pct = (part / base) * 100.0
             return {
-                "topic": "Kinematics & Rate Word Problem",
+                "topic": "Percentages (Word Problem)",
                 "difficulty": "Beginner",
-                "final_answer_latex": f"t = {fmt_num(t)}\\;\\text{{hours}}",
-                "summary": f"Covering {d} at speed {v} takes {fmt_num_plain(t)} time units.",
+                "final_answer_latex": f"{fmt_num(pct)}\\%",
+                "summary": f"{fmt_num_plain(part)} is {fmt_num_plain(pct)}% of {fmt_num_plain(base)}.",
                 "steps": [
-                    {"title": "Identify distance and speed", "explanation": f"Distance d = {d}, speed v = {v}.", "latex": f"d = {fmt_num(d)},\\; v = {fmt_num(v)}"},
-                    {"title": "Rearrange d = v · t for time", "explanation": "Divide both sides by speed v.", "latex": f"t = \\frac{{d}}{{v}} = \\frac{{{fmt_num(d)}}}{{{fmt_num(v)}}} = {fmt_num(t)}"},
+                    {"title": "Write the ratio part / whole", "explanation": "Divide the part by the whole base quantity.", "latex": f"\\frac{{{fmt_num(part)}}}{{{fmt_num(base)}}} = {part/base:.6g}"},
+                    {"title": "Convert the decimal ratio to a percentage", "explanation": "Multiply by 100%.", "latex": f"{part/base:.6g} \\times 100\\% = {fmt_num(pct)}\\%"},
                 ],
                 "graph": None,
             }
 
-    # 3. Percentage word problem ("what is 15% of 240", "discount of 20% on $80")
-    pct_of = re.search(r"(\d+(?:\.\d+)?)\s*%\s*(?:of|off)\s*\$?(\d+(?:\.\d+)?)", low)
+    inc_dec = re.search(r"(increase|decrease|increased|decreased|markup|discount|tax)\s+\$?(\d+(?:\.\d+)?)\s+by\s+(\d+(?:\.\d+)?)\s*%", low)
+    if inc_dec:
+        verb, base_s, pct_s = inc_dec.groups()
+        base, pct = float(base_s), float(pct_s)
+        delta = (pct / 100.0) * base
+        is_down = verb.startswith(("dec", "disc"))
+        final_val = base - delta if is_down else base + delta
+        op_word = "Subtract" if is_down else "Add"
+        op_sym = "-" if is_down else "+"
+        return {
+            "topic": "Percentages (Word Problem)",
+            "difficulty": "Beginner",
+            "final_answer_latex": fmt_num(final_val),
+            "summary": f"{fmt_num_plain(base)} {'decreased' if is_down else 'increased'} by {fmt_num_plain(pct)}% equals {fmt_num_plain(final_val)}.",
+            "steps": [
+                {"title": "Calculate the percentage change amount", "explanation": f"Find {fmt_num_plain(pct)}% of {fmt_num_plain(base)}.", "latex": f"\\Delta = \\frac{{{fmt_num(pct)}}}{{100}} \\times {fmt_num(base)} = {fmt_num(delta)}"},
+                {"title": f"{op_word} the change", "explanation": f"{op_word} the delta to find the new total.", "latex": f"{fmt_num(base)} {op_sym} {fmt_num(delta)} = {fmt_num(final_val)}"},
+            ],
+            "graph": None,
+        }
+
+    # Price first, percent second (e.g., "A shirt costs $80 and is on sale for 25% off")
+    price_pct_off = re.search(r"\$\s*(\d+(?:,\d{3})*(?:\.\d+)?)\b.*?\b(\d+(?:\.\d+)?)\s*%\s*(off|discount|tax|tip)", low)
+    if price_pct_off:
+        base = float(price_pct_off.group(1).replace(",", ""))
+        pct = float(price_pct_off.group(2))
+        kind_w = price_pct_off.group(3)
+        part = (pct / 100.0) * base
+        is_off = kind_w in ("off", "discount") or "off" in low or "discount" in low
+        final_val = base - part if is_off else base + part
+        op_sym = "-" if is_off else "+"
+        return {
+            "topic": "Percentages (Word Problem)",
+            "difficulty": "Beginner",
+            "final_answer_latex": f"\\${fmt_num(final_val)}",
+            "summary": f"{'After a ' + fmt_num_plain(pct) + '% discount, the sale price' if is_off else 'With ' + fmt_num_plain(pct) + '% ' + kind_w + ', the total'} on ${fmt_num_plain(base)} is ${fmt_num_plain(final_val)}.",
+            "steps": [
+                {"title": "Compute the percentage amount", "explanation": f"Calculate {fmt_num_plain(pct)}% of ${fmt_num_plain(base)}.", "latex": f"\\frac{{{fmt_num(pct)}}}{{100}} \\times {fmt_num(base)} = {fmt_num(part)}"},
+                {"title": "Adjust the original price", "explanation": f"{'Subtract the discount' if is_off else 'Add the amount'} to get the final price.", "latex": f"\\${fmt_num(base)} {op_sym} \\${fmt_num(part)} = \\${fmt_num(final_val)}"},
+            ],
+            "graph": None,
+        }
+
+    pct_of = re.search(r"(\d+(?:\.\d+)?)\s*%\s*(?:of|off|on)\s*\$?(\d+(?:,\d{3})*(?:\.\d+)?)", low)
     if pct_of:
         pct = float(pct_of.group(1))
-        base = float(pct_of.group(2))
+        base = float(pct_of.group(2).replace(",", ""))
         part = (pct / 100.0) * base
         is_off = "off" in pct_of.group(0) or "discount" in low
         final_val = base - part if is_off else part
@@ -1153,7 +1357,92 @@ def _solve_word_problem(raw: str) -> Optional[Dict[str, Any]]:
             "graph": None,
         }
 
-    # 4. Pythagorean / Right Triangle word problem
+    # 4. Unit Rate & Proportions ("If 3 apples cost $6, how much do 7 apples cost?")
+    prop_m = re.search(
+        r"if\s+(\d+(?:\.\d+)?)\s+([a-z]+)\s+(?:cost|weigh|take|make|hold|use)s?\s+\$?(\d+(?:\.\d+)?)\s*(?:dollars?|cents?|hours?|minutes?|kg|g|liters?)?[,;]?\s*(?:how\s+(?:much|many)\s+(?:do|does|will|would|can)\s+)(\d+(?:\.\d+)?)",
+        low,
+    )
+    if prop_m:
+        q1, item, c1, q2 = float(prop_m.group(1)), prop_m.group(2), float(prop_m.group(3)), float(prop_m.group(4))
+        if q1 != 0:
+            unit = c1 / q1
+            total = unit * q2
+            has_dollar = "$" in raw or "dollar" in low
+            sym = "\\$" if has_dollar else ""
+            sym_plain = "$" if has_dollar else ""
+            return {
+                "topic": "Ratios & Proportions (Word Problem)",
+                "difficulty": "Beginner",
+                "final_answer_latex": f"{sym}{fmt_num(total)}",
+                "summary": f"At {sym_plain}{fmt_num_plain(unit)} per {item.rstrip('s')}, {fmt_num_plain(q2)} {item} cost {sym_plain}{fmt_num_plain(total)}.",
+                "steps": [
+                    {"title": "Find the unit rate", "explanation": f"Divide the total cost ({sym_plain}{fmt_num_plain(c1)}) by the quantity ({fmt_num_plain(q1)} {item}).", "latex": f"\\text{{Unit Rate}} = \\frac{{{sym}{fmt_num(c1)}}}{{{fmt_num(q1)}}} = {sym}{fmt_num(unit)}"},
+                    {"title": "Scale by the target quantity", "explanation": f"Multiply the unit rate by {fmt_num_plain(q2)}.", "latex": f"{sym}{fmt_num(unit)} \\times {fmt_num(q2)} = {sym}{fmt_num(total)}"},
+                ],
+                "graph": None,
+            }
+
+    # 5. Classic Algebra Word Problems (Sum & Difference / Age / Rectangle Perimeter)
+    sum_diff_m = re.search(
+        r"sum\s+(?:of\s+.*?)?is\s+(-?\d+(?:\.\d+)?)\s+and\s+(?:their\s+)?difference\s+is\s+(-?\d+(?:\.\d+)?)",
+        low,
+    )
+    if sum_diff_m:
+        S, D = float(sum_diff_m.group(1)), float(sum_diff_m.group(2))
+        x = (S + D) / 2.0
+        y = (S - D) / 2.0
+        return {
+            "topic": "Algebra (Linear Word Problem)",
+            "difficulty": "Beginner",
+            "final_answer_latex": f"x = {fmt_num(x)},\\quad y = {fmt_num(y)}",
+            "summary": f"The two numbers are {fmt_num_plain(x)} and {fmt_num_plain(y)} (sum {fmt_num_plain(S)}, difference {fmt_num_plain(D)}).",
+            "steps": [
+                {"title": "Translate conditions into equations", "explanation": "Let the larger number be x and smaller number be y.", "latex": f"x + y = {fmt_num(S)},\\quad x - y = {fmt_num(D)}"},
+                {"title": "Add both equations to eliminate y", "explanation": "2x equals the sum plus the difference.", "latex": f"2x = {fmt_num(S)} + {fmt_num(D)} = {fmt_num(S+D)} \\implies x = {fmt_num(x)}"},
+                {"title": "Substitute back to find y", "explanation": "Compute y = S - x.", "latex": f"y = {fmt_num(S)} - {fmt_num(x)} = {fmt_num(y)}"},
+            ],
+            "graph": build_2d_graph(
+                f"Intersection: x+y={fmt_num_plain(S)} and x-y={fmt_num_plain(D)}",
+                [
+                    {"name": f"x + y = {fmt_num_plain(S)}", "x": [x - 5, x + 5], "y": [S - (x - 5), S - (x + 5)], "color": "#6366f1"},
+                    {"name": f"x - y = {fmt_num_plain(D)}", "x": [x - 5, x + 5], "y": [(x - 5) - D, (x + 5) - D], "color": "#10b981"},
+                ],
+                [{"x": round(x, 4), "y": round(y, 4), "label": f"({fmt_num_plain(x)}, {fmt_num_plain(y)})", "kind": "root"}],
+            ),
+        }
+
+    rect_p = re.search(r"rectangle.*perimeter\s+(?:is|of)\s+(\d+(?:\.\d+)?).*?(?:length|longer).*?(twice|three times|(\d+(?:\.\d+)?)\s+times|(\d+(?:\.\d+)?)\s+(?:more|longer))", low)
+    if rect_p:
+        P = float(rect_p.group(1))
+        if rect_p.group(2) == "twice":
+            k, offset = 2.0, 0.0
+        elif rect_p.group(2) == "three times":
+            k, offset = 3.0, 0.0
+        elif rect_p.group(3):
+            k, offset = float(rect_p.group(3)), 0.0
+        else:
+            k, offset = 1.0, float(rect_p.group(4))
+        w = (P / 2.0 - offset) / (k + 1.0)
+        l_val = k * w + offset
+        area = l_val * w
+        return {
+            "topic": "Algebra & Geometry (Rectangle Perimeter)",
+            "difficulty": "Intermediate",
+            "final_answer_latex": f"w = {fmt_num(w)},\\; l = {fmt_num(l_val)},\\; \\text{{Area}} = {fmt_num(area)}",
+            "summary": f"With perimeter {fmt_num_plain(P)}, the width is {fmt_num_plain(w)} and the length is {fmt_num_plain(l_val)} (Area = {fmt_num_plain(area)}).",
+            "steps": [
+                {"title": "Set up perimeter equation", "explanation": "Perimeter P = 2(l + w), so l + w = P/2.", "latex": f"l + w = \\frac{{{fmt_num(P)}}}{{2}} = {fmt_num(P/2)}"},
+                {"title": "Substitute length in terms of width", "explanation": f"Use l = {fmt_num_plain(k)}w + {fmt_num_plain(offset)} and solve for w.", "latex": f"{fmt_num(k+1)}w + {fmt_num(offset)} = {fmt_num(P/2)} \\implies w = {fmt_num(w)}"},
+                {"title": "Compute length and area", "explanation": "Plug w back in to find l and Area = l·w.", "latex": f"l = {fmt_num(l_val)},\\quad A = {fmt_num(l_val)} \\times {fmt_num(w)} = {fmt_num(area)}"},
+            ],
+            "graph": build_2d_graph(
+                f"Rectangle ({fmt_num_plain(l_val)} × {fmt_num_plain(w)})",
+                [{"name": "Rectangle", "x": [0, l_val, l_val, 0, 0], "y": [0, 0, w, w, 0], "color": "#6366f1"}],
+                [{"x": l_val, "y": w, "label": f"({fmt_num_plain(l_val)}, {fmt_num_plain(w)})", "kind": "extremum"}],
+            ),
+        }
+
+    # 6. Pythagorean / Right Triangle word problem
     if ("triangle" in low or "hypotenuse" in low or "ladder" in low) and ("legs" in low or "sides" in low or "right" in low):
         nums = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", raw)]
         if len(nums) >= 2:
@@ -1183,11 +1472,37 @@ def _solve_word_problem(raw: str) -> Optional[Dict[str, Any]]:
 
 def _solve_matrix_or_vector(raw: str) -> Optional[Dict[str, Any]]:
     low = raw.lower()
-    # 3D Vector operations: <a,b,c> dot/cross <d,e,f> or (a,b,c) x (d,e,f)
-    vec_matches = re.findall(r"[<\[\(]\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*[>\]\)]", raw)
-    if len(vec_matches) == 2 and any(k in low for k in ("cross", "dot", "angle", "vector", "×", " x ", "·", "+")):
-        v1 = [float(c) for c in vec_matches[0]]
-        v2 = [float(c) for c in vec_matches[1]]
+
+    # 3D Vector single magnitude / norm: magnitude of <a, b, c>
+    vec3 = re.findall(r"[<\[\(]\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*[>\]\)]", raw)
+    if len(vec3) == 1 and any(k in low for k in ("magnitude", "norm", "length", "unit vector")):
+        v = [float(c) for c in vec3[0]]
+        mag_sq = sum(c * c for c in v)
+        mag = math.sqrt(mag_sq)
+        return {
+            "topic": "Linear Algebra (3D Vector Magnitude)",
+            "difficulty": "Intermediate",
+            "final_answer_latex": f"\\|\\vec{{v}}\\| = {fmt_num(mag)}",
+            "summary": f"The magnitude of <{fmt_num_plain(v[0])}, {fmt_num_plain(v[1])}, {fmt_num_plain(v[2])}> is √{fmt_num_plain(mag_sq)} ≈ {fmt_num_plain(mag)}.",
+            "steps": [
+                {"title": "Square each component and sum", "explanation": "Apply Euclidean distance formula √(x² + y² + z²).", "latex": f"\\|\\vec{{v}}\\|^2 = ({fmt_num(v[0])})^2 + ({fmt_num(v[1])})^2 + ({fmt_num(v[2])})^2 = {fmt_num(mag_sq)}"},
+                {"title": "Take the square root", "explanation": "Compute the exact length of the 3D vector.", "latex": f"\\|\\vec{{v}}\\| = \\sqrt{{{fmt_num(mag_sq)}}} = {fmt_num(mag)}"},
+            ],
+            "graph": {
+                "dimension": "3d",
+                "kind": "vectors3d",
+                "title": "3D Vector in Space",
+                "vectors": [{"name": "v", "to": v, "color": "#6366f1"}],
+                "x_label": "X",
+                "y_label": "Y",
+                "z_label": "Z",
+            },
+        }
+
+    # 3D Vector two-vector operations: dot, cross, angle, add, subtract
+    if len(vec3) == 2 and any(k in low for k in ("cross", "dot", "angle", "vector", "×", " x ", "·", "+", "-")):
+        v1 = [float(c) for c in vec3[0]]
+        v2 = [float(c) for c in vec3[1]]
         dot_val = sum(a * b for a, b in zip(v1, v2))
         cross_val = [
             v1[1] * v2[2] - v1[2] * v2[1],
@@ -1200,8 +1515,13 @@ def _solve_matrix_or_vector(raw: str) -> Optional[Dict[str, Any]]:
         angle_deg = math.degrees(math.acos(cos_ang))
 
         is_cross = "cross" in low or "×" in raw or " x " in low
+        is_add_sub = (not is_cross and "dot" not in low and "angle" not in low and "·" not in raw) and ("+" in raw or "-" in raw)
         steps = [
             {"title": "Identify the 3D vectors", "explanation": "Write both vectors in component form.", "latex": f"\\vec{{u}} = \\langle {fmt_num(v1[0])}, {fmt_num(v1[1])}, {fmt_num(v1[2])} \\rangle,\\quad \\vec{{v}} = \\langle {fmt_num(v2[0])}, {fmt_num(v2[1])}, {fmt_num(v2[2])} \\rangle"},
+        ]
+        vectors_3d = [
+            {"name": "u", "to": v1, "color": "#6366f1"},
+            {"name": "v", "to": v2, "color": "#10b981"},
         ]
         if is_cross:
             steps.extend([
@@ -1211,6 +1531,15 @@ def _solve_matrix_or_vector(raw: str) -> Optional[Dict[str, Any]]:
             ])
             ans_latex = f"\\langle {fmt_num(cross_val[0])}, {fmt_num(cross_val[1])}, {fmt_num(cross_val[2])} \\rangle"
             summary = f"The cross product is <{fmt_num_plain(cross_val[0])}, {fmt_num_plain(cross_val[1])}, {fmt_num_plain(cross_val[2])}>, perpendicular to both vectors."
+            vectors_3d.append({"name": "u × v", "to": cross_val, "color": "#f43f5e"})
+        elif is_add_sub:
+            sign = -1.0 if (">" in raw and "-" in raw.split(">", 1)[1]) else 1.0
+            res_v = [v1[i] + sign * v2[i] for i in range(3)]
+            op_s = "-" if sign < 0 else "+"
+            ans_latex = f"\\langle {fmt_num(res_v[0])}, {fmt_num(res_v[1])}, {fmt_num(res_v[2])} \\rangle"
+            summary = f"Component-wise vector {'subtraction' if sign < 0 else 'addition'} yields <{fmt_num_plain(res_v[0])}, {fmt_num_plain(res_v[1])}, {fmt_num_plain(res_v[2])}>."
+            steps.append({"title": f"Combine matching components ({op_s})", "explanation": f"Perform {op_s} on each i, j, k component independently.", "latex": f"\\vec{{u}} {op_s} \\vec{{v}} = {ans_latex}"})
+            vectors_3d.append({"name": f"u {op_s} v", "to": res_v, "color": "#f59e0b"})
         else:
             steps.extend([
                 {"title": "Multiply corresponding components and sum", "explanation": "Apply the dot product formula u·v = u₁v₁ + u₂v₂ + u₃v₃.", "latex": f"\\vec{{u}} \\cdot \\vec{{v}} = ({fmt_num(v1[0])})({fmt_num(v2[0])}) + ({fmt_num(v1[1])})({fmt_num(v2[1])}) + ({fmt_num(v1[2])})({fmt_num(v2[2])}) = {fmt_num(dot_val)}"},
@@ -1219,12 +1548,6 @@ def _solve_matrix_or_vector(raw: str) -> Optional[Dict[str, Any]]:
             ans_latex = f"\\vec{{u}} \\cdot \\vec{{v}} = {fmt_num(dot_val)}\\; (\\theta \\approx {angle_deg:.1f}^\\circ)"
             summary = f"The dot product is {fmt_num_plain(dot_val)} and the angle between the 3D vectors is {angle_deg:.1f}°."
 
-        vectors_3d = [
-            {"name": "u", "to": v1, "color": "#6366f1"},
-            {"name": "v", "to": v2, "color": "#10b981"},
-        ]
-        if is_cross:
-            vectors_3d.append({"name": "u × v", "to": cross_val, "color": "#f43f5e"})
         graph = {
             "dimension": "3d",
             "kind": "vectors3d",
@@ -1243,8 +1566,109 @@ def _solve_matrix_or_vector(raw: str) -> Optional[Dict[str, Any]]:
             "graph": graph,
         }
 
-    # 2x2 Matrix operations: [[a,b],[c,d]]
-    mat_m = re.search(r"\[\s*\[\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\]\s*,\s*\[\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\]\s*\]", raw)
+    # 2D Vectors (<a, b>)
+    vec2 = re.findall(r"<\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*>", raw)
+    if len(vec2) == 1 and any(k in low for k in ("magnitude", "norm", "length", "vector", "direction", "angle")):
+        x, y = float(vec2[0][0]), float(vec2[0][1])
+        mag = math.hypot(x, y)
+        ang = math.degrees(math.atan2(y, x))
+        return {
+            "topic": "Linear Algebra (2D Vectors)",
+            "difficulty": "Beginner",
+            "final_answer_latex": f"\\|\\vec{{v}}\\| = {fmt_num(mag)},\\quad \\theta \\approx {ang:.1f}^\\circ",
+            "summary": f"Vector <{fmt_num_plain(x)}, {fmt_num_plain(y)}> has magnitude {fmt_num_plain(mag)} and direction angle {ang:.1f}°.",
+            "steps": [
+                {"title": "Compute Euclidean magnitude", "explanation": "Square and add horizontal and vertical components.", "latex": f"\\|\\vec{{v}}\\| = \\sqrt{{{fmt_num(x)}^2 + {fmt_num(y)}^2}} = {fmt_num(mag)}"},
+                {"title": "Find direction angle", "explanation": "Use θ = atan2(y, x).", "latex": f"\\theta = \\operatorname{{atan2}}({fmt_num(y)}, {fmt_num(x)}) \\approx {ang:.2f}^\\circ"},
+            ],
+            "graph": build_2d_graph(
+                f"2D Vector <{fmt_num_plain(x)}, {fmt_num_plain(y)}>",
+                [{"name": "v", "x": [0, x], "y": [0, y], "color": "#6366f1"}],
+                [{"x": x, "y": y, "label": f"Tip ({fmt_num_plain(x)}, {fmt_num_plain(y)})", "kind": "extremum"}],
+            ),
+        }
+    if len(vec2) == 2:
+        u = [float(vec2[0][0]), float(vec2[0][1])]
+        v = [float(vec2[1][0]), float(vec2[1][1])]
+        dot = u[0] * v[0] + u[1] * v[1]
+        return {
+            "topic": "Linear Algebra (2D Vectors)",
+            "difficulty": "Beginner",
+            "final_answer_latex": f"\\vec{{u}} \\cdot \\vec{{v}} = {fmt_num(dot)}",
+            "summary": f"The 2D dot product of <{fmt_num_plain(u[0])}, {fmt_num_plain(u[1])}> and <{fmt_num_plain(v[0])}, {fmt_num_plain(v[1])}> is {fmt_num_plain(dot)}.",
+            "steps": [
+                {"title": "Multiply corresponding components", "explanation": "Apply u·v = u₁v₁ + u₂v₂.", "latex": f"({fmt_num(u[0])})({fmt_num(v[0])}) + ({fmt_num(u[1])})({fmt_num(v[1])}) = {fmt_num(dot)}"},
+            ],
+            "graph": build_2d_graph(
+                "2D Vectors u and v",
+                [{"name": "u", "x": [0, u[0]], "y": [0, u[1]], "color": "#6366f1"}, {"name": "v", "x": [0, v[0]], "y": [0, v[1]], "color": "#10b981"}],
+                [{"x": u[0], "y": u[1], "label": "u", "kind": "extremum"}, {"x": v[0], "y": v[1], "label": "v", "kind": "extremum"}],
+            ),
+        }
+
+    # 3x3 Matrix operations: [[a,b,c],[d,e,f],[g,h,i]]
+    num_pat = r"-?\d+(?:\.\d+)?"
+    row3_pat = rf"\[\s*({num_pat})\s*,\s*({num_pat})\s*,\s*({num_pat})\s*\]"
+    mat3_m = re.search(rf"\[\s*{row3_pat}\s*,\s*{row3_pat}\s*,\s*{row3_pat}\s*\]", raw)
+    if mat3_m:
+        vals = [float(x) for x in mat3_m.groups()]
+        a, b, c, d, e, f, g, h, i = vals
+        m1 = e * i - f * h
+        m2 = d * i - f * g
+        m3 = d * h - e * g
+        det = a * m1 - b * m2 + c * m3
+        tr = a + e + i
+        mat_l = f"\\begin{{pmatrix}} {fmt_num(a)} & {fmt_num(b)} & {fmt_num(c)} \\\\ {fmt_num(d)} & {fmt_num(e)} & {fmt_num(f)} \\\\ {fmt_num(g)} & {fmt_num(h)} & {fmt_num(i)} \\end{{pmatrix}}"
+        if "transpose" in low:
+            tr_l = f"\\begin{{pmatrix}} {fmt_num(a)} & {fmt_num(d)} & {fmt_num(g)} \\\\ {fmt_num(b)} & {fmt_num(e)} & {fmt_num(h)} \\\\ {fmt_num(c)} & {fmt_num(f)} & {fmt_num(i)} \\end{{pmatrix}}"
+            return {
+                "topic": "Linear Algebra (Matrix Transpose)",
+                "difficulty": "Intermediate",
+                "final_answer_latex": f"A^T = {tr_l}",
+                "summary": "Swapped rows and columns to compute the 3×3 matrix transpose Aᵀ.",
+                "steps": [
+                    {"title": "Identify the 3×3 matrix A", "explanation": "Read rows 1, 2, and 3.", "latex": f"A = {mat_l}"},
+                    {"title": "Swap rows into columns", "explanation": "Entry (j, k) moves to position (k, j).", "latex": f"A^T = {tr_l}"},
+                ],
+                "graph": None,
+            }
+        return {
+            "topic": "Linear Algebra (3×3 Matrix Determinant)",
+            "difficulty": "Intermediate",
+            "final_answer_latex": f"\\det(A) = {fmt_num(det)},\\quad \\operatorname{{tr}}(A) = {fmt_num(tr)}",
+            "summary": f"Expanding along row 1 gives det(A) = {fmt_num_plain(det)} and trace tr(A) = {fmt_num_plain(tr)}.",
+            "steps": [
+                {"title": "Write the 3×3 matrix A", "explanation": "Read all 9 entries by row.", "latex": f"A = {mat_l}"},
+                {"title": "Compute 2×2 cofactors along Row 1", "explanation": "Apply det(A) = a(ei-fh) - b(di-fg) + c(dh-eg).", "latex": f"{fmt_num(a)}({fmt_num(m1)}) - {fmt_num(b)}({fmt_num(m2)}) + {fmt_num(c)}({fmt_num(m3)}) = {fmt_num(det)}"},
+                {"title": "Record Determinant and Trace", "explanation": f"Sum of diagonal entries tr(A) = {fmt_num_plain(a)} + {fmt_num_plain(e)} + {fmt_num_plain(i)} = {fmt_num_plain(tr)}.", "latex": f"\\det(A) = {fmt_num(det)},\\quad \\operatorname{{tr}}(A) = {fmt_num(tr)}"},
+            ],
+            "graph": None,
+        }
+
+    # 2x2 Matrix multiplication: [[a,b],[c,d]] * [[e,f],[g,h]]
+    row2_pat = rf"\[\s*({num_pat})\s*,\s*({num_pat})\s*\]"
+    mat2_pat = rf"\[\s*{row2_pat}\s*,\s*{row2_pat}\s*\]"
+    mat2_all = re.findall(mat2_pat, raw)
+    if len(mat2_all) == 2:
+        a, b, c, d = [float(x) for x in mat2_all[0]]
+        e, f, g, h = [float(x) for x in mat2_all[1]]
+        r11, r12 = a * e + b * g, a * f + b * h
+        r21, r22 = c * e + d * g, c * f + d * h
+        prod_l = f"\\begin{{pmatrix}} {fmt_num(r11)} & {fmt_num(r12)} \\\\ {fmt_num(r21)} & {fmt_num(r22)} \\end{{pmatrix}}"
+        return {
+            "topic": "Linear Algebra (2×2 Matrix Multiplication)",
+            "difficulty": "Intermediate",
+            "final_answer_latex": f"AB = {prod_l}",
+            "summary": f"Row-by-column multiplication gives [[{fmt_num_plain(r11)}, {fmt_num_plain(r12)}], [{fmt_num_plain(r21)}, {fmt_num_plain(r22)}]].",
+            "steps": [
+                {"title": "Compute each row·column dot product", "explanation": "Multiply row i of A by column j of B.", "latex": f"\\begin{{pmatrix}} {fmt_num(a)}\\cdot{fmt_num(e)}+{fmt_num(b)}\\cdot{fmt_num(g)} & {fmt_num(a)}\\cdot{fmt_num(f)}+{fmt_num(b)}\\cdot{fmt_num(h)} \\\\ {fmt_num(c)}\\cdot{fmt_num(e)}+{fmt_num(d)}\\cdot{fmt_num(g)} & {fmt_num(c)}\\cdot{fmt_num(f)}+{fmt_num(d)}\\cdot{fmt_num(h)} \\end{{pmatrix}}"},
+                {"title": "Final Matrix Product AB", "explanation": "Simplify the four entries.", "latex": f"AB = {prod_l}"},
+            ],
+            "graph": None,
+        }
+
+    # Single 2x2 Matrix operations: [[a,b],[c,d]]
+    mat_m = re.search(mat2_pat, raw)
     if mat_m:
         a, b, c, d = [float(x) for x in mat_m.groups()]
         det = a * d - b * c
@@ -1254,6 +1678,17 @@ def _solve_matrix_or_vector(raw: str) -> Optional[Dict[str, Any]]:
             {"title": "Identify the 2×2 matrix A", "explanation": "Read the entries a, b, c, d.", "latex": f"A = {mat_l}"},
             {"title": "Compute the Determinant", "explanation": "For a 2×2 matrix, det(A) = ad - bc.", "latex": f"\\det(A) = ({fmt_num(a)})({fmt_num(d)}) - ({fmt_num(b)})({fmt_num(c)}) = {fmt_num(det)}"},
         ]
+        if "transpose" in low:
+            tr_l = f"\\begin{{pmatrix}} {fmt_num(a)} & {fmt_num(c)} \\\\ {fmt_num(b)} & {fmt_num(d)} \\end{{pmatrix}}"
+            steps.append({"title": "Swap rows and columns", "explanation": "Transpose Aᵀ reflects entries across the main diagonal.", "latex": f"A^T = {tr_l}"})
+            return {
+                "topic": "Linear Algebra (Matrix Transpose)",
+                "difficulty": "Beginner",
+                "final_answer_latex": f"A^T = {tr_l}",
+                "summary": f"The transpose is [[{fmt_num_plain(a)}, {fmt_num_plain(c)}], [{fmt_num_plain(b)}, {fmt_num_plain(d)}]].",
+                "steps": steps,
+                "graph": None,
+            }
         if "eigen" in low:
             disc = tr * tr - 4 * det
             if disc >= 0:
@@ -1550,36 +1985,58 @@ def _solve_conic_section(raw: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _extract_linear_sub(expr: Expr, var: str) -> Optional[Tuple[float, float]]:
+    """Return (a, b) if expr is linear a*var + b with a != 0, else None."""
+    p = extract_polynomial(expr, var)
+    if p is None or max(p.keys()) != 1:
+        return None
+    a, b = p.get(1, 0.0), p.get(0, 0.0)
+    return (a, b) if abs(a) > 1e-12 else None
+
+
 def _solve_calculus(raw: str) -> Optional[Dict[str, Any]]:
-    s = preprocess_math_input(raw)
+    s = _strip_question_wrappers(preprocess_math_input(raw), strip_action_verbs=False)
+    s = re.sub(r"^(?:calculate|compute|evaluate|determine|simplify)\s+(?:the\s+)?", "", s, flags=re.I).strip()
     low = s.lower()
 
-    # 1. Derivative
-    dm = re.match(
-        r"^(?:find\s+(?:the\s+)?)?(?:d/d([a-z])|derivative\s+of|differentiate)\s*\(?(.+?)\)?(?:\s+with\s+respect\s+to\s+([a-z]))?$",
-        s,
-        re.I,
-    )
-    if dm:
-        var = dm.group(1) or dm.group(3) or "x"
-        expr_str = dm.group(2).strip()
-        # Strip unmatched outer parens if d/dx(expr)
-        if expr_str.startswith("(") and expr_str.endswith(")"):
-            depth = 0
-            balanced = True
-            for i, c in enumerate(expr_str):
-                if c == "(":
-                    depth += 1
-                elif c == ")":
-                    depth -= 1
-                if depth == 0 and i < len(expr_str) - 1:
-                    balanced = False
-                    break
-            if balanced:
-                expr_str = expr_str[1:-1]
+    # 1. Derivative (1st or higher-order n=1..4)
+    order = 1
+    dm_ord = re.match(r"^(?:second|2nd)\s+derivative\s+of\s+(.+)$", s, re.I)
+    if dm_ord:
+        order = 2
+        s_deriv_body = dm_ord.group(1)
+        var = "x"
+        dm_hit = True
+    else:
+        dm_h2 = re.match(r"^d\^([234])/d([a-z])\^[234]\s*(.+)$", s, re.I)
+        if dm_h2:
+            order = int(dm_h2.group(1))
+            var = dm_h2.group(2)
+            s_deriv_body = dm_h2.group(3)
+            dm_hit = True
+        else:
+            dm = re.match(
+                r"^(?:(?:find|calculate|compute)\s+(?:the\s+)?)?(?:d/d([a-z])|dy/d([a-z])\s+(?:of|for)|derivative\s+of|differentiate)\s*(.+?)(?:\s+with\s+respect\s+to\s+([a-z]))?$",
+                s,
+                re.I,
+            )
+            if dm:
+                var = dm.group(1) or dm.group(2) or dm.group(4) or "x"
+                s_deriv_body = dm.group(3)
+                dm_hit = True
+            else:
+                dm_hit = False
+
+    if dm_hit:
+        expr_str = _strip_matching_outer_parens(s_deriv_body.strip())
+        # Strip optional leading "y = " or "f(x) = "
+        expr_str = re.sub(rf"^(?:y|f\s*\(\s*{var}\s*\))\s*=\s*", "", expr_str, flags=re.I).strip()
         try:
             expr = parse_expr(expr_str)
-            deriv = simplify(expr.diff(var))
+            cur = expr
+            for _ in range(order):
+                cur = simplify(cur.diff(var))
+            deriv = cur
             rules_used = []
             if isinstance(expr, BinOp) and expr.op in ("+", "-"):
                 rules_used.append("Sum/Difference Rule: $(u \\pm v)' = u' \\pm v'$")
@@ -1589,15 +2046,19 @@ def _solve_calculus(raw: str) -> Optional[Dict[str, Any]]:
                 rules_used.append("Product Rule: $(uv)' = u'v + uv'$")
             if isinstance(expr, BinOp) and expr.op == "/":
                 rules_used.append("Quotient Rule: $(u/v)' = (u'v - uv')/v^2$")
-            if any(fn in low for fn in ("sin", "cos", "tan", "exp", "ln", "sqrt")):
+            if any(fn in low for fn in ("sin", "cos", "tan", "exp", "ln", "sqrt", "cbrt")):
                 rules_used.append("Chain & Elementary Function Rules")
+            if order > 1:
+                rules_used.append(f"Repeated Differentiation (order {order})")
             if not rules_used:
                 rules_used.append("Basic Differentiation Rules")
 
+            prime_mark = "'" * order
+            op_tex = f"\\frac{{d}}{{d{var}}}" if order == 1 else f"\\frac{{d^{order}}}{{d{var}^{order}}}"
             steps = [
-                {"title": "Identify the function to differentiate", "explanation": f"We want the derivative with respect to {var}.", "latex": f"f({var}) = {expr.to_latex()}"},
-                {"title": "Select applicable differentiation rules", "explanation": "Apply: " + "; ".join(rules_used), "latex": f"\\frac{{d}}{{d{var}}}\\left[{expr.to_latex()}\\right]"},
-                {"title": "Compute and simplify the derivative", "explanation": "Differentiate term-by-term and simplify coefficients.", "latex": f"f'({var}) = {deriv.to_latex()}"},
+                {"title": "Identify the function to differentiate", "explanation": f"We want the {'second ' if order == 2 else ''}derivative with respect to {var}.", "latex": f"f({var}) = {expr.to_latex()}"},
+                {"title": "Select applicable differentiation rules", "explanation": "Apply: " + "; ".join(rules_used), "latex": f"{op_tex}\\left[{expr.to_latex()}\\right]"},
+                {"title": "Compute and simplify the derivative", "explanation": "Differentiate term-by-term and simplify coefficients.", "latex": f"f{prime_mark}({var}) = {deriv.to_latex()}"},
             ]
 
             graph = None
@@ -1606,7 +2067,7 @@ def _solve_calculus(raw: str) -> Optional[Dict[str, Any]]:
                 dxs, dys = sample_2d_curve(deriv, var, -6.0, 6.0)
                 kpts = find_key_points_2d(expr, var, -6.0, 6.0)
                 crit_pts = [p for p in kpts if p["kind"] == "extremum"]
-                if crit_pts:
+                if crit_pts and order == 1:
                     pts_txt = ", ".join(f"{var} ≈ {fmt_num_plain(p['x'])}" for p in crit_pts[:3])
                     steps.append({
                         "title": "Critical Points & Geometric Meaning",
@@ -1614,10 +2075,10 @@ def _solve_calculus(raw: str) -> Optional[Dict[str, Any]]:
                         "latex": f"f'({var}) = 0 \\implies {pts_txt}",
                     })
                 graph = build_2d_graph(
-                    f"Function f({var}) and Derivative f'({var})",
+                    f"Function f({var}) and f{prime_mark}({var})",
                     [
                         {"name": f"f({var})", "x": xs, "y": ys, "color": "#6366f1"},
-                        {"name": f"f'({var})", "x": dxs, "y": dys, "color": "#10b981", "dash": "dash"},
+                        {"name": f"f{prime_mark}({var})", "x": dxs, "y": dys, "color": "#10b981", "dash": "dash"},
                     ],
                     kpts,
                     x_label=var,
@@ -1626,8 +2087,8 @@ def _solve_calculus(raw: str) -> Optional[Dict[str, Any]]:
             return {
                 "topic": "Calculus (Differentiation)",
                 "difficulty": "Intermediate",
-                "final_answer_latex": f"f'({var}) = {deriv.to_latex()}",
-                "summary": f"The derivative of {expr.to_plain()} with respect to {var} is {deriv.to_plain()}.",
+                "final_answer_latex": f"f{prime_mark}({var}) = {deriv.to_latex()}",
+                "summary": f"The {'second ' if order == 2 else ''}derivative of {expr.to_plain()} with respect to {var} is {deriv.to_plain()}.",
                 "steps": steps,
                 "graph": graph,
                 "alt_method": f"You can verify this using the limit definition: f'({var}) = lim_(h→0) [f({var}+h) - f({var})]/h.",
@@ -1637,21 +2098,33 @@ def _solve_calculus(raw: str) -> Optional[Dict[str, Any]]:
 
     # 2. Integral (Definite or Indefinite)
     im = re.match(
-        r"^(?:find\s+(?:the\s+)?)?(?:integrate|integral\s+of)\s+(.+?)(?:\s+d([a-z]))?(?:\s+from\s+(-?\S+)\s+to\s+(-?\S+))?$",
+        r"^(?:(?:find|evaluate|compute|calculate)\s+(?:the\s+)?)?(?:(?:definite|indefinite)\s+)?(?:integrate|integral\s+of)\s+(.+?)(?:\s+from\s+([^\s]+)\s+to\s+([^\s]+))?$",
         s,
         re.I,
     )
     if im:
         body = im.group(1).strip()
-        var = im.group(2) or "x"
-        a_str, b_str = im.group(3), im.group(4)
-        # Also support _a^b notation like integrate _0^3 x^2 dx
+        a_str, b_str = im.group(2), im.group(3)
+        var = "x"
+        # Check for trailing "from a to b" with extra dx at very end
+        if b_str and b_str.lower() in ("dx", "dt", "dy", "du"):
+            b_str = None
         bound_m = re.match(r"^_?\(?(-?[^^_\s]+)\)?\^\(?(-?[^\s]+)\)?\s+(.+)$", body)
         if bound_m and not a_str:
             a_str, b_str, body = bound_m.group(1), bound_m.group(2), bound_m.group(3)
-        body = re.sub(r"\s*d([a-z])$", "", body).strip()
+        dm_var = re.search(r"\s*,?\s*(?:with\s+respect\s+to\s+([a-z])|d([a-z]))$", body, re.I)
+        if dm_var:
+            var = dm_var.group(1) or dm_var.group(2) or "x"
+            body = body[: dm_var.start()].strip()
+        elif re.search(r"\bd([a-z])$", s.strip(), re.I) and b_str:
+            pass
+        if b_str:
+            b_str = re.sub(r"\s*d[a-z]$", "", b_str).strip()
+        body = _strip_matching_outer_parens(body)
         try:
             expr = parse_expr(body)
+            if var not in expr.vars() and len(expr.vars()) == 1:
+                var = next(iter(expr.vars()))
             anti = _symbolic_integrate(expr, var)
             steps = [
                 {"title": "Set up the integral", "explanation": f"Integrate f({var}) with respect to {var}.", "latex": f"\\int {expr.to_latex()}\\,d{var}"},
@@ -1659,14 +2132,18 @@ def _solve_calculus(raw: str) -> Optional[Dict[str, Any]]:
             if anti is not None:
                 steps.append({
                     "title": "Find the Antiderivative F(x)",
-                    "explanation": "Apply the reverse power rule and elementary antiderivatives.",
+                    "explanation": "Apply the reverse power rule, exponential/trig antiderivatives, and substitution.",
                     "latex": f"F({var}) = {anti.to_latex()} + C",
                 })
             if a_str and b_str:
                 a_val = safe_eval_real(parse_expr(a_str), {})
                 b_val = safe_eval_real(parse_expr(b_str), {})
                 if a_val is not None and b_val is not None:
-                    area = _simpson_integrate(expr, var, a_val, b_val)
+                    area = (
+                        (safe_eval_real(anti, {var: b_val}) - safe_eval_real(anti, {var: a_val}))
+                        if (anti is not None and safe_eval_real(anti, {var: b_val}) is not None and safe_eval_real(anti, {var: a_val}) is not None)
+                        else _simpson_integrate(expr, var, a_val, b_val)
+                    )
                     steps.append({
                         "title": "Apply Fundamental Theorem of Calculus",
                         "explanation": f"Evaluate F({fmt_num_plain(b_val)}) - F({fmt_num_plain(a_val)}) to find the exact signed area.",
@@ -1714,8 +2191,12 @@ def _solve_calculus(raw: str) -> Optional[Dict[str, Any]]:
         except Exception:
             pass
 
-    # 3. Limits: lim_{x->a} f(x) or limit of f(x) as x -> a
-    lm = re.search(r"(?:limit\s+of\s+(.+?)\s+as\s+([a-z])\s*->\s*([^\s]+)|lim_?\(?([a-z])\s*->\s*([^\s\)]+)\)?\s+(.+))", s, re.I)
+    # 3. Limits: lim_{x->a} f(x) or limit of f(x) as x approaches/-> a
+    lm = re.search(
+        r"(?:limit\s+of\s+(.+?)\s+as\s+([a-z])\s*(?:->|approaches|tends\s+to|goes\s+to)\s*([^\s]+)|lim_?\(?([a-z])\s*(?:->|approaches)\s*([^\s\)]+)\)?\s+(.+))",
+        s,
+        re.I,
+    )
     if lm:
         if lm.group(1):
             expr_str, var, target_str = lm.group(1), lm.group(2), lm.group(3)
@@ -1723,22 +2204,26 @@ def _solve_calculus(raw: str) -> Optional[Dict[str, Any]]:
             var, target_str, expr_str = lm.group(4), lm.group(5), lm.group(6)
         try:
             expr = parse_expr(expr_str.strip())
-            if target_str.lower() in ("oo", "inf", "infinity"):
-                v_big = safe_eval_real(expr, {var: 1e5})
-                v_bigger = safe_eval_real(expr, {var: 1e6})
+            t_low = target_str.lower().strip("()")
+            if t_low in ("oo", "+oo", "inf", "+inf", "infinity", "-oo", "-inf", "-infinity"):
+                is_neg = t_low.startswith("-")
+                sign_f = -1.0 if is_neg else 1.0
+                v_big = safe_eval_real(expr, {var: sign_f * 1e5})
+                v_bigger = safe_eval_real(expr, {var: sign_f * 1e6})
                 val = v_bigger if (v_big is not None and v_bigger is not None and abs(v_bigger - v_big) < 1e-2) else None
+                inf_tex = r"-\infty" if is_neg else r"\infty"
                 ans = fmt_num(val) if val is not None else r"\infty"
-                xs, ys = sample_2d_curve(expr, var, 0.5, 25.0)
+                xs, ys = sample_2d_curve(expr, var, -25.0 if is_neg else 0.5, -0.5 if is_neg else 25.0)
                 return {
                     "topic": "Calculus (Limit at Infinity)",
                     "difficulty": "Intermediate",
-                    "final_answer_latex": f"\\lim_{{{var} \\to \\infty}} {expr.to_latex()} = {ans}",
-                    "summary": f"As {var} → ∞, the expression approaches {fmt_num_plain(val) if val is not None else '∞'}.",
+                    "final_answer_latex": f"\\lim_{{{var} \\to {inf_tex}}} {expr.to_latex()} = {ans}",
+                    "summary": f"As {var} → {'-∞' if is_neg else '∞'}, the expression approaches {fmt_num_plain(val) if val is not None else '∞'}.",
                     "steps": [
-                        {"title": "Analyze end-behavior", "explanation": f"Evaluate {expr.to_plain()} for increasingly large values of {var}.", "latex": f"\\lim_{{{var} \\to \\infty}} {expr.to_latex()}"},
+                        {"title": "Analyze end-behavior", "explanation": f"Evaluate {expr.to_plain()} for increasingly large {'negative' if is_neg else 'positive'} values of {var}.", "latex": f"\\lim_{{{var} \\to {inf_tex}}} {expr.to_latex()}"},
                         {"title": "Determine limiting value", "explanation": "The horizontal asymptote gives the limit.", "latex": f"L = {ans}"},
                     ],
-                    "graph": build_2d_graph(f"Limit as {var} → ∞", [{"name": f"f({var})", "x": xs, "y": ys, "color": "#6366f1"}]),
+                    "graph": build_2d_graph(f"Limit as {var} → {'-∞' if is_neg else '∞'}", [{"name": f"f({var})", "x": xs, "y": ys, "color": "#6366f1"}]),
                 }
             a = safe_eval_real(parse_expr(target_str), {})
             if a is not None:
@@ -1753,7 +2238,6 @@ def _solve_calculus(raw: str) -> Optional[Dict[str, Any]]:
                     steps.append({"title": "Continuous at target point", "explanation": "Direct substitution yields a finite value directly.", "latex": f"f({fmt_num(a)}) = {fmt_num(lim_val)}"})
                 elif left_v is not None and right_v is not None and abs(left_v - right_v) < 1e-3:
                     lim_val = (left_v + right_v) / 2.0
-                    # Check if L'Hopital applies (quotient)
                     if isinstance(expr, BinOp) and expr.op == "/":
                         dn = simplify(expr.left.diff(var))
                         dd = simplify(expr.right.diff(var))
@@ -1784,7 +2268,7 @@ def _solve_calculus(raw: str) -> Optional[Dict[str, Any]]:
 
 
 def _symbolic_integrate(expr: Expr, var: str) -> Optional[Expr]:
-    """Symbolic antiderivative for polynomials, trig, exp, 1/x, and sums/constant multiples."""
+    """Symbolic antiderivative for polynomials, trig, exp/e^u, x^n, 1/x, and linear u-substitution."""
     poly = extract_polynomial(expr, var)
     if poly is not None:
         acc: Optional[Expr] = None
@@ -1805,15 +2289,60 @@ def _symbolic_integrate(expr: Expr, var: str) -> Optional[Expr]:
         ri = _symbolic_integrate(expr.right, var)
         if ri is not None:
             return simplify(BinOp("*", expr.left, ri))
-    if isinstance(expr, Func) and isinstance(expr.arg, Var) and expr.arg.name == var:
-        if expr.name == "sin":
-            return Neg(Func("cos", Var(var)))
-        if expr.name == "cos":
-            return Func("sin", Var(var))
-        if expr.name == "exp":
-            return Func("exp", Var(var))
-    if isinstance(expr, BinOp) and expr.op == "/" and isinstance(expr.left, Num) and isinstance(expr.right, Var) and expr.right.name == var:
-        return simplify(BinOp("*", expr.left, Func("ln", Func("abs", Var(var)))))
+    if isinstance(expr, Neg):
+        ai = _symbolic_integrate(expr.arg, var)
+        if ai is not None:
+            return simplify(Neg(ai))
+    # sec(x)^2 -> tan(x)
+    if isinstance(expr, BinOp) and expr.op == "^" and isinstance(expr.right, Num) and abs(expr.right.val - 2.0) < 1e-9:
+        if isinstance(expr.left, Func) and expr.left.name == "sec" and isinstance(expr.left.arg, Var) and expr.left.arg.name == var:
+            return Func("tan", Var(var))
+    # e^(ax + b) -> (1/a) * exp(ax + b)
+    if isinstance(expr, BinOp) and expr.op == "^" and isinstance(expr.left, Var) and expr.left.name == "e":
+        lin = _extract_linear_sub(expr.right, var)
+        if lin is not None:
+            a_coef, _ = lin
+            res = Func("exp", expr.right)
+            return simplify(res if abs(a_coef - 1.0) < 1e-9 else BinOp("/", res, Num(a_coef)))
+    # Constant power x^n or (ax+b)^n for any n != -1
+    if isinstance(expr, BinOp) and expr.op == "^" and not expr.right.vars():
+        n_val = safe_eval_real(expr.right, {})
+        if n_val is not None:
+            lin = _extract_linear_sub(expr.left, var)
+            if lin is not None:
+                a_coef, _ = lin
+                if abs(n_val + 1.0) < 1e-9:
+                    base = Func("ln", Func("abs", expr.left))
+                    return simplify(base if abs(a_coef - 1.0) < 1e-9 else BinOp("/", base, Num(a_coef)))
+                new_p = n_val + 1.0
+                num = BinOp("^", expr.left, Num(new_p))
+                return simplify(BinOp("/", num, Num(a_coef * new_p)))
+    # c / x or c / (ax+b) or c / x^n
+    if isinstance(expr, BinOp) and expr.op == "/" and not expr.left.vars():
+        c_val = safe_eval_real(expr.left, {})
+        if c_val is not None:
+            lin = _extract_linear_sub(expr.right, var)
+            if lin is not None:
+                a_coef, _ = lin
+                return simplify(BinOp("*", Num(c_val / a_coef), Func("ln", Func("abs", expr.right))))
+            if isinstance(expr.right, BinOp) and expr.right.op == "^" and not expr.right.right.vars():
+                p_val = safe_eval_real(expr.right.right, {})
+                if p_val is not None and isinstance(expr.right.left, Var) and expr.right.left.name == var:
+                    return _symbolic_integrate(BinOp("*", Num(c_val), BinOp("^", Var(var), Num(-p_val))), var)
+    # sin(ax+b), cos(ax+b), exp(ax+b)
+    if isinstance(expr, Func):
+        lin = _extract_linear_sub(expr.arg, var)
+        if lin is not None:
+            a_coef, _ = lin
+            base_anti = None
+            if expr.name == "sin":
+                base_anti = Neg(Func("cos", expr.arg))
+            elif expr.name == "cos":
+                base_anti = Func("sin", expr.arg)
+            elif expr.name == "exp":
+                base_anti = Func("exp", expr.arg)
+            if base_anti is not None:
+                return simplify(base_anti if abs(a_coef - 1.0) < 1e-9 else BinOp("/", base_anti, Num(a_coef)))
     return None
 
 
@@ -2111,14 +2640,786 @@ def _solve_inequality(raw: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _solve_factor_or_expand(raw: str) -> Optional[Dict[str, Any]]:
+    s_wrap = _strip_question_wrappers(raw, strip_action_verbs=False)
+    m_fac = re.match(r"^(?:factorize|factorise|factor)\s+(?:completely\s+)?(?:the\s+(?:polynomial|expression)\s+)?(.+)$", s_wrap, re.I)
+    if m_fac and "=" not in m_fac.group(1):
+        body = _strip_matching_outer_parens(preprocess_math_input(m_fac.group(1)))
+        try:
+            expr = parse_expr(body)
+            vs = sorted(expr.vars())
+            if len(vs) != 1:
+                return None
+            var = vs[0]
+            poly = extract_polynomial(expr, var)
+            if poly is None:
+                return None
+            deg = max(poly.keys())
+            if deg < 2:
+                return None
+
+            # Factor out common x^k
+            min_deg = min(d for d, v in poly.items() if abs(v) > 1e-11)
+            coeffs_asc = [poly.get(d, 0.0) for d in range(min_deg, deg + 1)]
+            lead = coeffs_asc[-1]
+            prefix_parts = []
+            if min_deg > 0:
+                prefix_parts.append(var if min_deg == 1 else f"{var}^{{{min_deg}}}")
+
+            # Find roots of reduced polynomial
+            reduced_desc = list(reversed(coeffs_asc))
+            if len(reduced_desc) == 1:
+                factored_l = poly_to_latex(poly, var)
+            else:
+                roots = durand_kerner_roots(reduced_desc)
+                real_roots = [r.real for r in roots if abs(r.imag) < 1e-6]
+                if len(real_roots) == len(roots):
+                    factor_terms = []
+                    rem_scale = lead
+                    for rv in sorted(real_roots, reverse=True):
+                        frac = Fraction(rv).limit_denominator(12)
+                        if abs(float(frac) - rv) < 1e-6 and frac.denominator <= 6 and abs(rem_scale / frac.denominator - round(rem_scale / frac.denominator)) < 1e-6:
+                            p_num, q_den = frac.numerator, frac.denominator
+                            rem_scale /= q_den
+                            lead_part = var if q_den == 1 else f"{q_den}{var}"
+                            if p_num == 0:
+                                factor_terms.append(lead_part)
+                            elif p_num > 0:
+                                factor_terms.append(f"({lead_part} - {p_num})")
+                            else:
+                                factor_terms.append(f"({lead_part} + {abs(p_num)})")
+                        else:
+                            if abs(rv) < 1e-9:
+                                factor_terms.append(var)
+                            elif rv > 0:
+                                factor_terms.append(f"({var} - {fmt_num(rv)})")
+                            else:
+                                factor_terms.append(f"({var} + {fmt_num(abs(rv))})")
+                    scale_prefix = ""
+                    if abs(rem_scale + 1.0) < 1e-9:
+                        scale_prefix = "-"
+                    elif abs(rem_scale - 1.0) >= 1e-9:
+                        scale_prefix = fmt_num(rem_scale)
+                    factored_l = scale_prefix + "".join(prefix_parts) + "".join(factor_terms)
+                else:
+                    return None
+
+            lo = (min(real_roots) if real_roots else -3.0) - 2.5
+            hi = (max(real_roots) if real_roots else 3.0) + 2.5
+            xs, ys = sample_2d_curve(expr, var, lo, hi)
+            kpts = [{"x": round(rv, 4), "y": 0.0, "label": f"Zero ({fmt_num_plain(rv)}, 0)", "kind": "root"} for rv in real_roots]
+            return {
+                "topic": "Algebra (Polynomial Factoring)",
+                "difficulty": "Intermediate",
+                "final_answer_latex": factored_l,
+                "summary": f"{poly_to_latex(poly, var)} factors over the reals into {factored_l}.",
+                "steps": [
+                    {"title": "Write polynomial in descending standard form", "explanation": "Identify degree and coefficients.", "latex": poly_to_latex(poly, var)},
+                    {"title": "Locate real roots / linear factors", "explanation": "Each zero r corresponds to a linear factor (x - r) by the Factor Theorem.", "latex": ",\\; ".join(f"{var} = {fmt_num(r)}" for r in sorted(real_roots))},
+                    {"title": "Write Complete Factored Form", "explanation": "Combine the leading coefficient with all linear factors.", "latex": factored_l},
+                ],
+                "graph": build_2d_graph(f"Factored Polynomial: y = {poly_to_latex(poly, var)}", [{"name": "P(x)", "x": xs, "y": ys, "color": "#6366f1"}], kpts, x_label=var, y_label="y"),
+            }
+        except Exception:
+            pass
+
+    m_exp = re.match(r"^(?:expand|multiply\s+out|distribute)\s+(?:the\s+expression\s+)?(.+)$", s_wrap, re.I)
+    if m_exp and "=" not in m_exp.group(1):
+        body = preprocess_math_input(m_exp.group(1))
+        try:
+            expr = parse_expr(body)
+            vs = sorted(expr.vars())
+            if len(vs) == 1:
+                var = vs[0]
+                poly = extract_polynomial(expr, var)
+                if poly is not None:
+                    expanded_l = poly_to_latex(poly, var)
+                    xs, ys = sample_2d_curve(expr, var, -6.0, 6.0)
+                    kpts = find_key_points_2d(expr, var, -6.0, 6.0)
+                    return {
+                        "topic": "Algebra (Polynomial Expansion)",
+                        "difficulty": "Beginner",
+                        "final_answer_latex": expanded_l,
+                        "summary": f"Expanding {expr.to_plain()} and combining like terms gives {expanded_l}.",
+                        "steps": [
+                            {"title": "Apply distributive law / binomial expansion", "explanation": "Multiply every term in each factor carefully.", "latex": expr.to_latex()},
+                            {"title": "Collect and combine like powers of " + var, "explanation": "Sum coefficients sharing the same degree.", "latex": expanded_l},
+                        ],
+                        "graph": build_2d_graph(f"Expanded Polynomial y = {expanded_l}", [{"name": "P(x)", "x": xs, "y": ys, "color": "#6366f1"}], kpts, x_label=var, y_label="y"),
+                    }
+        except Exception:
+            pass
+    return None
+
+
+def _format_pi_multiple(rad: float) -> str:
+    """Format an angle in radians cleanly as a fraction of pi if exact, else decimal."""
+    if abs(rad) < 1e-9:
+        return "0"
+    ratio = rad / math.pi
+    frac = Fraction(ratio).limit_denominator(24)
+    if abs(float(frac) - ratio) < 1e-6:
+        num, den = frac.numerator, frac.denominator
+        sign = "-" if num < 0 else ""
+        anum = abs(num)
+        num_s = "" if anum == 1 else str(anum)
+        if den == 1:
+            return f"{sign}{num_s}\\pi"
+        return f"{sign}\\frac{{{num_s}\\pi}}{{{den}}}"
+    return f"{rad:.4f}"
+
+
+def _solve_trig_or_angle(raw: str) -> Optional[Dict[str, Any]]:
+    low = raw.lower().strip()
+    # 1. Degree <-> Radian conversion (handled BEFORE degree->radian preprocessing!)
+    m_d2r = re.search(r"(-?\d+(?:\.\d+)?)\s*(?:°|degrees?|deg\b)\s*(?:to|in|into|as)\s*radians?", low)
+    if m_d2r:
+        deg = float(m_d2r.group(1))
+        rad = deg * math.pi / 180.0
+        rad_l = _format_pi_multiple(rad)
+        return {
+            "topic": "Trigonometry (Angle Conversion)",
+            "difficulty": "Beginner",
+            "final_answer_latex": f"{rad_l}\\;\\text{{rad}} \\;(\\approx {rad:.4f})",
+            "summary": f"{fmt_num_plain(deg)}° equals {rad_l} radians (≈ {rad:.4f} rad).",
+            "steps": [
+                {"title": "Recall conversion factor 180° = π rad", "explanation": "Multiply degrees by π / 180°.", "latex": r"\theta_{\text{rad}} = \theta_{\text{deg}} \times \frac{\pi}{180^\circ}"},
+                {"title": "Substitute and simplify fraction", "explanation": f"Reduce {fmt_num_plain(deg)}/180 to lowest terms.", "latex": f"{fmt_num(deg)}^\\circ \\times \\frac{{\\pi}}{{180^\\circ}} = {rad_l} \\approx {rad:.4f}"},
+            ],
+            "graph": None,
+        }
+    m_r2d = re.search(r"(?:convert|express|what\s+is)?\s*([^\s]+)\s*radians?\s*(?:to|in|into|as)\s*degrees?", low)
+    if m_r2d:
+        try:
+            rad_e = parse_expr(preprocess_math_input(m_r2d.group(1)))
+            rad = safe_eval_real(rad_e, {})
+            if rad is not None:
+                deg = rad * 180.0 / math.pi
+                return {
+                    "topic": "Trigonometry (Angle Conversion)",
+                    "difficulty": "Beginner",
+                    "final_answer_latex": f"{fmt_num(deg)}^\\circ",
+                    "summary": f"{m_r2d.group(1)} radians equals {fmt_num_plain(deg)}°.",
+                    "steps": [
+                        {"title": "Recall conversion factor π rad = 180°", "explanation": "Multiply radians by 180° / π.", "latex": r"\theta_{\text{deg}} = \theta_{\text{rad}} \times \frac{180^\circ}{\pi}"},
+                        {"title": "Compute angle in degrees", "explanation": "Simplify π cancellation.", "latex": f"({rad_e.to_latex()}) \\times \\frac{{180^\\circ}}{{\\pi}} = {fmt_num(deg)}^\\circ"},
+                    ],
+                    "graph": None,
+                }
+        except Exception:
+            pass
+
+    # 2. Elementary Trigonometric Equation: sin/cos/tan(kx + b) = c
+    s_clean = _strip_question_wrappers(preprocess_math_input(raw), strip_action_verbs=True)
+    m_trig = re.match(r"^(sin|cos|tan)\s*\(([^()]+)\)\s*=\s*(.+)$", s_clean, re.I)
+    if m_trig:
+        fn = m_trig.group(1).lower()
+        arg_s, rhs_s = m_trig.group(2), m_trig.group(3)
+        try:
+            arg_e = parse_expr(arg_s)
+            rhs_v = safe_eval_real(parse_expr(rhs_s), {})
+            vs = sorted(arg_e.vars())
+            if rhs_v is not None and len(vs) == 1:
+                var = vs[0]
+                lin = _extract_linear_sub(arg_e, var)
+                if lin is not None:
+                    a_coef, b_coef = lin
+                    if fn in ("sin", "cos") and abs(rhs_v) > 1.0 + 1e-9:
+                        return {
+                            "topic": "Trigonometry (Trig Equation)",
+                            "difficulty": "Intermediate",
+                            "final_answer_latex": r"\text{No real solutions (range is }[-1, 1]\text{)}",
+                            "summary": f"Since sin and cos never exceed 1 in magnitude, {fn}({arg_s}) = {fmt_num_plain(rhs_v)} has no real solution.",
+                            "steps": [{"title": "Check bounded range [-1, 1]", "explanation": f"{fn} always lies between -1 and 1, whereas RHS = {fmt_num_plain(rhs_v)}.", "latex": f"|{fmt_num(rhs_v)}| > 1 \\implies \\text{{No real roots}}"}],
+                            "graph": None,
+                        }
+                    if fn == "sin":
+                        p1 = math.asin(max(-1.0, min(1.0, rhs_v)))
+                        p2 = math.pi - p1
+                        period = 2.0 * math.pi
+                        base_angles = [p1] if abs((p1 - p2) % period) < 1e-6 else [p1, p2]
+                    elif fn == "cos":
+                        p1 = math.acos(max(-1.0, min(1.0, rhs_v)))
+                        p2 = -p1
+                        period = 2.0 * math.pi
+                        base_angles = [p1] if abs((p1 - p2) % period) < 1e-6 else [p1, p2]
+                    else:
+                        p1 = math.atan(rhs_v)
+                        period = math.pi
+                        base_angles = [p1]
+
+                    sols_in_range: List[float] = []
+                    for ang in base_angles:
+                        for k in range(-4, 5):
+                            xv = (ang + k * period - b_coef) / a_coef
+                            if -2.0 * math.pi - 1e-6 <= xv <= 2.0 * math.pi + 1e-6:
+                                if all(abs(xv - prev) > 1e-4 for prev in sols_in_range):
+                                    sols_in_range.append(xv)
+                    sols_in_range.sort()
+                    p1_l = _format_pi_multiple((base_angles[0] - b_coef) / a_coef)
+                    per_l = _format_pi_multiple(abs(period / a_coef))
+                    deg1 = math.degrees((base_angles[0] - b_coef) / a_coef)
+                    xs, ys = sample_2d_curve(Func(fn, arg_e), var, -2.0 * math.pi, 2.0 * math.pi)
+                    kpts = [{"x": round(xv, 4), "y": round(rhs_v, 4), "label": f"({fmt_num_plain(xv)}, {fmt_num_plain(rhs_v)})", "kind": "root"} for xv in sols_in_range[:6]]
+                    if fn == "tan":
+                        gen_l = f"{var} = {p1_l} + {per_l}k,\\; k \\in \\mathbb{{Z}}"
+                    elif len(base_angles) == 1:
+                        gen_l = f"{var} = {p1_l} + {per_l}k,\\; k \\in \\mathbb{{Z}}"
+                    else:
+                        p2_l = _format_pi_multiple((base_angles[1] - b_coef) / a_coef)
+                        gen_l = f"{var} = {p1_l} + {per_l}k \\;\\text{{ or }}\\; {var} = {p2_l} + {per_l}k,\\; k \\in \\mathbb{{Z}}"
+                    return {
+                        "topic": "Trigonometry (Trig Equation)",
+                        "difficulty": "Intermediate",
+                        "final_answer_latex": gen_l,
+                        "summary": f"Principal solution {var} = {fmt_num_plain((base_angles[0]-b_coef)/a_coef)} rad ({deg1:.1f}°), repeating every {fmt_num_plain(abs(period/a_coef))} rad.",
+                        "steps": [
+                            {"title": f"Take inverse {fn} to find principal angle", "explanation": f"Evaluate arc{fn}({fmt_num_plain(rhs_v)}) = {base_angles[0]:.4f} rad ({math.degrees(base_angles[0]):.1f}°).", "latex": f"{arg_e.to_latex()} = {_format_pi_multiple(base_angles[0])}"},
+                            {"title": "Include unit-circle symmetry & periodicity", "explanation": f"{fn} has period {_format_pi_multiple(period)} and matching symmetry branches.", "latex": gen_l},
+                            {"title": "Solutions on [-2π, 2π]", "explanation": ", ".join(f"{var} ≈ {fmt_num_plain(v)}" for v in sols_in_range) or "Computed periodic family.", "latex": ",\\; ".join(_format_pi_multiple(v) for v in sols_in_range[:4]) or gen_l},
+                        ],
+                        "graph": build_2d_graph(
+                            f"Trig Solutions: {fn}({arg_s}) = {fmt_num_plain(rhs_v)}",
+                            [
+                                {"name": f"{fn}({arg_s})", "x": xs, "y": ys, "color": "#6366f1"},
+                                {"name": f"y = {fmt_num_plain(rhs_v)}", "x": [-2 * math.pi, 2 * math.pi], "y": [rhs_v, rhs_v], "color": "#10b981", "dash": "dash"},
+                            ],
+                            kpts,
+                            x_label=f"{var} (radians)",
+                            y_label="y",
+                        ),
+                    }
+        except Exception:
+            pass
+    return None
+
+
+def _solve_geometry(raw: str) -> Optional[Dict[str, Any]]:
+    low = raw.lower()
+
+    # 1. Two-point Coordinate Geometry: distance, midpoint, slope, line through (x1, y1) and (x2, y2)
+    pts = re.findall(r"\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)", raw)
+    if len(pts) == 2 and any(k in low for k in ("distance", "midpoint", "slope", "line", "through", "equation")):
+        x1, y1 = float(pts[0][0]), float(pts[0][1])
+        x2, y2 = float(pts[1][0]), float(pts[1][1])
+        dx, dy = x2 - x1, y2 - y1
+        dist_sq = dx * dx + dy * dy
+        dist = math.sqrt(dist_sq)
+        mx, my = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+        vertical = abs(dx) < 1e-12
+        slope = None if vertical else dy / dx
+        intercept = None if vertical else y1 - slope * x1
+
+        if vertical:
+            line_l = f"x = {fmt_num(x1)}"
+            line_xs, line_ys = [x1, x1], [min(y1, y2) - 3, max(y1, y2) + 3]
+        else:
+            b_sign = "+" if intercept >= 0 else "-"
+            b_part = "" if abs(intercept) < 1e-9 else f" {b_sign} {fmt_num(abs(intercept))}"
+            line_l = f"y = {fmt_num(slope)}x{b_part}" if abs(slope) > 1e-9 else f"y = {fmt_num(intercept)}"
+            lo_x, hi_x = min(x1, x2) - 3, max(x1, x2) + 3
+            line_xs = [lo_x, hi_x]
+            line_ys = [slope * lo_x + intercept, slope * hi_x + intercept]
+
+        if "midpoint" in low:
+            topic = "Coordinate Geometry (Midpoint)"
+            ans_l = f"M = \\left({fmt_num(mx)}, {fmt_num(my)}\\right)"
+            summary = f"The midpoint between ({fmt_num_plain(x1)}, {fmt_num_plain(y1)}) and ({fmt_num_plain(x2)}, {fmt_num_plain(y2)}) is ({fmt_num_plain(mx)}, {fmt_num_plain(my)})."
+        elif "equation" in low or "line" in low:
+            topic = "Coordinate Geometry (Equation of Line)"
+            ans_l = line_l
+            summary = f"Line through ({fmt_num_plain(x1)}, {fmt_num_plain(y1)}) and ({fmt_num_plain(x2)}, {fmt_num_plain(y2)}) has equation {line_l.replace(chr(92), '')}."
+        elif "slope" in low:
+            topic = "Coordinate Geometry (Slope)"
+            ans_l = r"\text{Undefined (vertical line)}" if vertical else f"m = {fmt_num(slope)}"
+            summary = f"The slope between the two points is {'undefined (vertical)' if vertical else fmt_num_plain(slope)}."
+        else:
+            topic = "Coordinate Geometry (Distance Formula)"
+            ans_l = f"d = {fmt_num(dist)}"
+            summary = f"The Euclidean distance is √{fmt_num_plain(dist_sq)} ≈ {fmt_num_plain(dist)} (Midpoint ({fmt_num_plain(mx)}, {fmt_num_plain(my)}), Slope {'undefined' if vertical else fmt_num_plain(slope)})."
+
+        steps = [
+            {"title": "Compute coordinate differences Δx and Δy", "explanation": "Subtract coordinates of point 1 from point 2.", "latex": f"\\Delta x = {fmt_num(x2)} - ({fmt_num(x1)}) = {fmt_num(dx)},\\quad \\Delta y = {fmt_num(y2)} - ({fmt_num(y1)}) = {fmt_num(dy)}"},
+            {"title": "Apply Distance & Midpoint Formulas", "explanation": "Use d = √(Δx² + Δy²) and M = ((x₁+x₂)/2, (y₁+y₂)/2).", "latex": f"d = \\sqrt{{{fmt_num(dist_sq)}}} = {fmt_num(dist)},\\quad M = ({fmt_num(mx)}, {fmt_num(my)})"},
+            {"title": "Find Slope and Line Equation", "explanation": "Use m = Δy / Δx and point-slope form y - y₁ = m(x - x₁).", "latex": line_l},
+        ]
+        return {
+            "topic": topic,
+            "difficulty": "Beginner",
+            "final_answer_latex": ans_l,
+            "summary": summary,
+            "steps": steps,
+            "graph": build_2d_graph(
+                f"Points ({fmt_num_plain(x1)}, {fmt_num_plain(y1)}) & ({fmt_num_plain(x2)}, {fmt_num_plain(y2)})",
+                [{"name": "Line", "x": line_xs, "y": line_ys, "color": "#6366f1"}],
+                [
+                    {"x": x1, "y": y1, "label": f"P₁({fmt_num_plain(x1)}, {fmt_num_plain(y1)})", "kind": "root"},
+                    {"x": x2, "y": y2, "label": f"P₂({fmt_num_plain(x2)}, {fmt_num_plain(y2)})", "kind": "root"},
+                    {"x": mx, "y": my, "label": f"Midpoint ({fmt_num_plain(mx)}, {fmt_num_plain(my)})", "kind": "extremum"},
+                ],
+            ),
+        }
+
+    # 2. 2D/3D Geometric Mensuration (Area, Circumference, Perimeter, Volume, Surface Area)
+    if not any(k in low for k in ("area", "perimeter", "circumference", "volume", "surface")):
+        return None
+    if "=" in raw:
+        return None
+
+    r_m = re.search(r"radius\s*(?:is|of|=)?\s*(\d+(?:\.\d+)?)", low)
+    d_m = re.search(r"diameter\s*(?:is|of|=)?\s*(\d+(?:\.\d+)?)", low)
+    h_m = re.search(r"height\s*(?:is|of|=)?\s*(\d+(?:\.\d+)?)", low)
+    b_m = re.search(r"base\s*(?:is|of|=)?\s*(\d+(?:\.\d+)?)", low)
+    l_m = re.search(r"length\s*(?:is|of|=)?\s*(\d+(?:\.\d+)?)", low)
+    w_m = re.search(r"width\s*(?:is|of|=)?\s*(\d+(?:\.\d+)?)", low)
+    s_m = re.search(r"(?:side|edge)(?:\s+length)?\s*(?:is|of|=)?\s*(\d+(?:\.\d+)?)", low)
+    r_val = float(r_m.group(1)) if r_m else (float(d_m.group(1)) / 2.0 if d_m else None)
+
+    if "circle" in low and r_val is not None:
+        area = math.pi * r_val * r_val
+        circ = 2 * math.pi * r_val
+        ts = [2 * math.pi * i / 120 for i in range(121)]
+        xs = [round(r_val * math.cos(t), 4) for t in ts]
+        ys = [round(r_val * math.sin(t), 4) for t in ts]
+        ask_c = "circumference" in low and "area" not in low
+        return {
+            "topic": "Geometry (Circle)",
+            "difficulty": "Beginner",
+            "final_answer_latex": (f"C = {fmt_num(2*r_val)}\\pi \\approx {circ:.2f}" if ask_c else f"A = {fmt_num(r_val*r_val)}\\pi \\approx {area:.2f}"),
+            "summary": f"A circle of radius r = {fmt_num_plain(r_val)} has area πr² = {fmt_num_plain(r_val*r_val)}π ≈ {area:.2f} and circumference 2πr ≈ {circ:.2f}.",
+            "steps": [
+                {"title": "Identify circle radius", "explanation": f"r = {fmt_num_plain(r_val)}.", "latex": f"r = {fmt_num(r_val)}"},
+                {"title": "Apply Area & Circumference Formulas", "explanation": "A = πr² and C = 2πr.", "latex": f"A = \\pi({fmt_num(r_val)})^2 = {fmt_num(r_val*r_val)}\\pi \\approx {area:.2f},\\quad C = {fmt_num(2*r_val)}\\pi \\approx {circ:.2f}"},
+            ],
+            "graph": build_2d_graph(f"Circle (r = {fmt_num_plain(r_val)})", [{"name": "Circle", "x": xs, "y": ys, "color": "#6366f1"}], [{"x": 0, "y": 0, "label": "Center (0, 0)", "kind": "extremum"}]),
+        }
+
+    if "sphere" in low and r_val is not None:
+        vol = (4.0 / 3.0) * math.pi * (r_val ** 3)
+        sa = 4.0 * math.pi * (r_val ** 2)
+        return {
+            "topic": "Geometry (Sphere)",
+            "difficulty": "Intermediate",
+            "final_answer_latex": f"V \\approx {vol:.2f},\\quad S = {fmt_num(4*r_val*r_val)}\\pi \\approx {sa:.2f}",
+            "summary": f"A sphere of radius {fmt_num_plain(r_val)} has volume V = (4/3)πr³ ≈ {vol:.2f} and surface area 4πr² ≈ {sa:.2f}.",
+            "steps": [
+                {"title": "Apply Sphere Volume Formula", "explanation": "V = (4/3)πr³.", "latex": f"V = \\frac{{4}}{{3}}\\pi({fmt_num(r_val)})^3 \\approx {vol:.2f}"},
+                {"title": "Compute Surface Area", "explanation": "S = 4πr².", "latex": f"S = 4\\pi({fmt_num(r_val)})^2 = {fmt_num(4*r_val*r_val)}\\pi \\approx {sa:.2f}"},
+            ],
+            "graph": None,
+        }
+
+    if "cylinder" in low and r_val is not None and h_m:
+        h = float(h_m.group(1))
+        vol = math.pi * r_val * r_val * h
+        sa = 2 * math.pi * r_val * (r_val + h)
+        return {
+            "topic": "Geometry (Cylinder)",
+            "difficulty": "Intermediate",
+            "final_answer_latex": f"V = {fmt_num(r_val*r_val*h)}\\pi \\approx {vol:.2f},\\quad S \\approx {sa:.2f}",
+            "summary": f"Cylinder (r={fmt_num_plain(r_val)}, h={fmt_num_plain(h)}) has volume πr²h ≈ {vol:.2f} and total surface area ≈ {sa:.2f}.",
+            "steps": [
+                {"title": "Apply Cylinder Volume Formula V = πr²h", "explanation": "Multiply base circle area πr² by height h.", "latex": f"V = \\pi({fmt_num(r_val)})^2({fmt_num(h)}) = {fmt_num(r_val*r_val*h)}\\pi \\approx {vol:.2f}"},
+                {"title": "Compute Surface Area S = 2πr² + 2πrh", "explanation": "Add top/bottom circles and lateral curved surface.", "latex": f"S = 2\\pi({fmt_num(r_val)})({fmt_num(r_val)} + {fmt_num(h)}) \\approx {sa:.2f}"},
+            ],
+            "graph": None,
+        }
+
+    if "cone" in low and r_val is not None and h_m:
+        h = float(h_m.group(1))
+        vol = (1.0 / 3.0) * math.pi * r_val * r_val * h
+        return {
+            "topic": "Geometry (Cone)",
+            "difficulty": "Intermediate",
+            "final_answer_latex": f"V = \\frac{{{fmt_num(r_val*r_val*h)}\\pi}}{{3}} \\approx {vol:.2f}",
+            "summary": f"A cone with r = {fmt_num_plain(r_val)} and h = {fmt_num_plain(h)} has volume (1/3)πr²h ≈ {vol:.2f}.",
+            "steps": [{"title": "Apply Cone Volume Formula", "explanation": "A cone holds 1/3 the volume of a cylinder with the same base and height.", "latex": f"V = \\frac{{1}}{{3}}\\pi({fmt_num(r_val)})^2({fmt_num(h)}) \\approx {vol:.2f}"}],
+            "graph": None,
+        }
+
+    if "cube" in low and s_m:
+        side = float(s_m.group(1))
+        return {
+            "topic": "Geometry (Cube)",
+            "difficulty": "Beginner",
+            "final_answer_latex": f"V = {fmt_num(side**3)},\\quad S = {fmt_num(6*side**2)}",
+            "summary": f"A cube of side s = {fmt_num_plain(side)} has volume s³ = {fmt_num_plain(side**3)} and surface area 6s² = {fmt_num_plain(6*side**2)}.",
+            "steps": [{"title": "Compute Cube Volume and Surface Area", "explanation": "Multiply three edges for volume; sum 6 square faces for surface area.", "latex": f"V = {fmt_num(side)}^3 = {fmt_num(side**3)},\\quad S = 6({fmt_num(side)})^2 = {fmt_num(6*side**2)}"}],
+            "graph": None,
+        }
+
+    if "square" in low and s_m:
+        side = float(s_m.group(1))
+        return {
+            "topic": "Geometry (Square)",
+            "difficulty": "Beginner",
+            "final_answer_latex": f"A = {fmt_num(side**2)},\\quad P = {fmt_num(4*side)}",
+            "summary": f"A square with side {fmt_num_plain(side)} has area {fmt_num_plain(side**2)} and perimeter {fmt_num_plain(4*side)}.",
+            "steps": [{"title": "Compute Area and Perimeter", "explanation": "Area = s² and Perimeter = 4s.", "latex": f"A = {fmt_num(side)}^2 = {fmt_num(side**2)},\\quad P = 4({fmt_num(side)}) = {fmt_num(4*side)}"}],
+            "graph": build_2d_graph(f"Square (s = {fmt_num_plain(side)})", [{"name": "Square", "x": [0, side, side, 0, 0], "y": [0, 0, side, side, 0], "color": "#6366f1"}], []),
+        }
+
+    if "rectangle" in low and ((l_m and w_m) or len(re.findall(r"\d+(?:\.\d+)?", raw)) >= 2):
+        nums = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", raw)]
+        l_val = float(l_m.group(1)) if l_m else nums[0]
+        w_val = float(w_m.group(1)) if w_m else nums[1]
+        area = l_val * w_val
+        perim = 2 * (l_val + w_val)
+        return {
+            "topic": "Geometry (Rectangle)",
+            "difficulty": "Beginner",
+            "final_answer_latex": f"A = {fmt_num(area)},\\quad P = {fmt_num(perim)}",
+            "summary": f"A {fmt_num_plain(l_val)} × {fmt_num_plain(w_val)} rectangle has area {fmt_num_plain(area)} and perimeter {fmt_num_plain(perim)}.",
+            "steps": [{"title": "Compute Rectangle Area & Perimeter", "explanation": "A = l·w and P = 2(l + w).", "latex": f"A = {fmt_num(l_val)}\\cdot{fmt_num(w_val)} = {fmt_num(area)},\\quad P = 2({fmt_num(l_val)}+{fmt_num(w_val)}) = {fmt_num(perim)}"}],
+            "graph": build_2d_graph("Rectangle", [{"name": "Rectangle", "x": [0, l_val, l_val, 0, 0], "y": [0, 0, w_val, w_val, 0], "color": "#6366f1"}], []),
+        }
+
+    if "triangle" in low and b_m and h_m:
+        b_val, h_val = float(b_m.group(1)), float(h_m.group(1))
+        area = 0.5 * b_val * h_val
+        return {
+            "topic": "Geometry (Triangle Area)",
+            "difficulty": "Beginner",
+            "final_answer_latex": f"A = {fmt_num(area)}",
+            "summary": f"Triangle with base {fmt_num_plain(b_val)} and height {fmt_num_plain(h_val)} has area ½bh = {fmt_num_plain(area)}.",
+            "steps": [{"title": "Apply Triangle Area Formula A = ½bh", "explanation": "Multiply base and height, then divide by 2.", "latex": f"A = \\frac{{1}}{{2}}({fmt_num(b_val)})({fmt_num(h_val)}) = {fmt_num(area)}"}],
+            "graph": build_2d_graph("Triangle", [{"name": "Triangle", "x": [0, b_val, b_val / 2, 0], "y": [0, 0, h_val, 0], "color": "#6366f1"}], []),
+        }
+
+    return None
+
+
+def _solve_probability_and_stats(raw: str) -> Optional[Dict[str, Any]]:
+    low = raw.lower()
+
+    # 1. Combinations nCr / C(n, r) / n choose r  and Permutations nPr / P(n, r)
+    comb_m = re.search(r"\b(?:c\(\s*(\d+)\s*,\s*(\d+)\s*\)|(\d+)\s*(?:c|choose)\s*(\d+))\b", low)
+    if comb_m:
+        n = int(comb_m.group(1) or comb_m.group(3))
+        r = int(comb_m.group(2) or comb_m.group(4))
+        if 0 <= r <= n <= 170:
+            val = math.comb(n, r)
+            return {
+                "topic": "Combinatorics (Combinations nCr)",
+                "difficulty": "Intermediate",
+                "final_answer_latex": f"\\binom{{{n}}}{{{r}}} = {val}",
+                "summary": f"There are {val:,} ways to choose {r} items from {n} without order.",
+                "steps": [
+                    {"title": "Apply Combination Formula C(n, r)", "explanation": "Order does not matter, so divide permutations by r!.", "latex": r"\binom{n}{r} = \frac{n!}{r!(n-r)!}"},
+                    {"title": f"Evaluate for n = {n}, r = {r}", "explanation": f"Compute {n}! / ({r}! · {n-r}!).", "latex": f"\\frac{{{n}!}}{{{r}!\\cdot {n-r}!}} = {val}"},
+                ],
+                "graph": None,
+            }
+    perm_m = re.search(r"\b(?:p\(\s*(\d+)\s*,\s*(\d+)\s*\)|(\d+)\s*(?:p|permute)\s*(\d+))\b", low)
+    if perm_m and "percent" not in low:
+        n = int(perm_m.group(1) or perm_m.group(3))
+        r = int(perm_m.group(2) or perm_m.group(4))
+        if 0 <= r <= n <= 170:
+            val = math.perm(n, r)
+            return {
+                "topic": "Combinatorics (Permutations nPr)",
+                "difficulty": "Intermediate",
+                "final_answer_latex": f"P({n}, {r}) = {val}",
+                "summary": f"There are {val:,} ordered arrangements of {r} items chosen from {n}.",
+                "steps": [
+                    {"title": "Apply Permutation Formula P(n, r)", "explanation": "Order matters: pick 1st, 2nd, ..., r-th item.", "latex": r"P(n, r) = \frac{n!}{(n-r)!}"},
+                    {"title": f"Evaluate for n = {n}, r = {r}", "explanation": f"Compute {n}! / {n-r}!.", "latex": f"\\frac{{{n}!}}{{{n-r}!}} = {val}"},
+                ],
+                "graph": None,
+            }
+
+    # 2. Classic Probability Word Problems (Bags, Two Dice, Coin Flips)
+    if "probability" in low or "chance" in low or "odds" in low:
+        if "dice" in low or "two die" in low:
+            sum_m = re.search(r"sum\s*(?:is|of|=)?\s*(\d+)", low)
+            if sum_m:
+                target = int(sum_m.group(1))
+                fav = [(i, j) for i in range(1, 7) for j in range(1, 7) if i + j == target]
+                fr = Fraction(len(fav), 36)
+                return {
+                    "topic": "Probability (Two Fair Dice)",
+                    "difficulty": "Beginner",
+                    "final_answer_latex": f"\\frac{{{fr.numerator}}}{{{fr.denominator}}} \\approx {float(fr):.4f}",
+                    "summary": f"Out of 36 equally likely outcomes, {len(fav)} sum to {target}, giving probability {fr.numerator}/{fr.denominator} ({100*float(fr):.2f}%).",
+                    "steps": [
+                        {"title": "Count total outcomes in sample space", "explanation": "Two 6-sided dice have 6 × 6 = 36 equally likely ordered pairs.", "latex": r"|S| = 6 \times 6 = 36"},
+                        {"title": f"List favorable pairs summing to {target}", "explanation": ", ".join(str(p) for p in fav) or "None", "latex": f"|E| = {len(fav)}"},
+                        {"title": "Divide favorable by total outcomes", "explanation": "Simplify the fraction.", "latex": f"P(\\text{{sum}}={target}) = \\frac{{{len(fav)}}}{{36}} = \\frac{{{fr.numerator}}}{{{fr.denominator}}}"},
+                    ],
+                    "graph": None,
+                }
+
+        coin_m = re.search(r"(\d+)\s*(?:heads?|tails?).*?(\d+)\s*(?:coin|flip|toss)", low) or re.search(r"(\d+)\s*(?:coin|flip|toss).*?(\d+)\s*(?:heads?|tails?)", low)
+        if coin_m:
+            a_i, b_i = int(coin_m.group(1)), int(coin_m.group(2))
+            if "coin" in coin_m.group(0).split()[-1] or "flip" in coin_m.group(0).split()[-1] or "toss" in coin_m.group(0).split()[-1]:
+                k, n = a_i, b_i
+            else:
+                n, k = a_i, b_i
+            if 0 <= k <= n <= 20:
+                fav = math.comb(n, k)
+                tot = 2 ** n
+                fr = Fraction(fav, tot)
+                return {
+                    "topic": "Probability (Binomial Coin Toss)",
+                    "difficulty": "Intermediate",
+                    "final_answer_latex": f"\\frac{{{fr.numerator}}}{{{fr.denominator}}} = {float(fr):.4g}",
+                    "summary": f"The probability of exact {k} successes in {n} fair coin flips is C({n},{k})/2^{n} = {fr.numerator}/{fr.denominator}.",
+                    "steps": [
+                        {"title": "Count favorable outcome sequences", "explanation": f"Use combinations C({n}, {k}) to choose which {k} flips land matching.", "latex": f"\\binom{{{n}}}{{{k}}} = {fav}"},
+                        {"title": "Divide by total sequences 2^n", "explanation": f"Each flip has 2 outcomes, so 2^{n} = {tot} total sequences.", "latex": f"P = \\frac{{{fav}}}{{{tot}}} = \\frac{{{fr.numerator}}}{{{fr.denominator}}}"},
+                    ],
+                    "graph": None,
+                }
+
+        # Colored items in a bag/box/jar
+        color_counts = re.findall(r"(\d+)\s+(red|blue|green|yellow|black|white|orange|purple|pink|gold|silver)\b", low)
+        if color_counts and sum(int(c) for c, _ in color_counts) > 0:
+            counts = {col: int(cnt) for cnt, col in color_counts}
+            total = sum(counts.values())
+            # Target color mentioned after 'drawing', 'picking', 'selecting', or last color mentioned
+            after_q = re.search(r"(?:drawing|picking|selecting|getting|choosing|probability\s+of\s+(?:a|an|getting|drawing)?)\s+(?:a\s+|an\s+)?([a-z]+)", low)
+            target_col = after_q.group(1) if (after_q and after_q.group(1) in counts) else None
+            if not target_col:
+                for col in reversed(list(counts.keys())):
+                    if low.rfind(col) > low.find("probability"):
+                        target_col = col
+                        break
+            target_col = target_col or color_counts[0][1]
+            fav = counts[target_col]
+            fr = Fraction(fav, total)
+            return {
+                "topic": "Probability (Sample Space)",
+                "difficulty": "Beginner",
+                "final_answer_latex": f"P(\\text{{{target_col}}}) = \\frac{{{fr.numerator}}}{{{fr.denominator}}} \\approx {float(fr):.4f}",
+                "summary": f"With {fav} {target_col} out of {total} total items, the probability is {fav}/{total} = {fr.numerator}/{fr.denominator} ({100*float(fr):.1f}%).",
+                "steps": [
+                    {"title": "Find total number of items", "explanation": " + ".join(f"{v} {k}" for k, v in counts.items()) + f" = {total}.", "latex": f"N = {total}"},
+                    {"title": f"Divide {target_col} count by total", "explanation": "P(E) = favorable outcomes / total outcomes.", "latex": f"P(\\text{{{target_col}}}) = \\frac{{{fav}}}{{{total}}} = \\frac{{{fr.numerator}}}{{{fr.denominator}}}"},
+                ],
+                "graph": build_2d_graph(
+                    f"Distribution in Sample Space (Total = {total})",
+                    [{"name": "Count", "x": list(range(1, len(counts) + 1)), "y": list(counts.values()), "color": "#6366f1"}],
+                    [{"x": idx, "y": v, "label": f"{k}: {v}/{total}", "kind": "root" if k == target_col else "extremum"} for idx, (k, v) in enumerate(counts.items(), 1)],
+                    x_label="Category Index",
+                    y_label="Count",
+                ),
+            }
+
+    # 3. Descriptive Statistics: mean, average, median, mode, variance, standard deviation, range
+    stat_kws = ("mean", "average", "median", "mode", "variance", "standard deviation", "std dev")
+    if any(k in low for k in stat_kws) and "=" not in raw:
+        nums = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", raw)]
+        if len(nums) >= 2:
+            n = len(nums)
+            s_val = sum(nums)
+            mean = s_val / n
+            sorted_n = sorted(nums)
+            mid = n // 2
+            median = sorted_n[mid] if n % 2 == 1 else (sorted_n[mid - 1] + sorted_n[mid]) / 2.0
+            rng = sorted_n[-1] - sorted_n[0]
+            var_pop = sum((x - mean) ** 2 for x in nums) / n
+            std_pop = math.sqrt(var_pop)
+            std_samp = math.sqrt(sum((x - mean) ** 2 for x in nums) / (n - 1)) if n > 1 else 0.0
+            ans_parts = [f"\\bar{{x}} = {fmt_num(mean)}"]
+            if "median" in low:
+                ans_parts.append(f"\\text{{median}} = {fmt_num(median)}")
+            if "standard deviation" in low or "std dev" in low or "variance" in low:
+                ans_parts.append(f"\\sigma = {std_pop:.4f}\\; (s = {std_samp:.4f})")
+            ans_l = ",\\quad ".join(ans_parts)
+            return {
+                "topic": "Statistics (Data Analysis)",
+                "difficulty": "Beginner",
+                "final_answer_latex": ans_l,
+                "summary": f"For n = {n} values: mean = {fmt_num_plain(mean)}, median = {fmt_num_plain(median)}, population σ = {std_pop:.4f} (sample s = {std_samp:.4f}).",
+                "steps": [
+                    {"title": "Compute the Mean (Average)", "explanation": f"Sum all {n} values ({fmt_num_plain(s_val)}) and divide by n = {n}.", "latex": f"\\bar{{x}} = \\frac{{{fmt_num(s_val)}}}{{{n}}} = {fmt_num(mean)}"},
+                    {"title": "Find the Median and Range", "explanation": f"Sorted data: {[fmt_num_plain(v) for v in sorted_n]}. Range = {fmt_num_plain(rng)}.", "latex": f"\\text{{Median}} = {fmt_num(median)}"},
+                    {"title": "Compute Variance & Standard Deviation", "explanation": "Average squared deviation from the mean (population ÷ n, sample ÷ (n-1)).", "latex": f"\\sigma^2 = {var_pop:.4f},\\; \\sigma = {std_pop:.4f},\\; s = {std_samp:.4f}"},
+                ],
+                "graph": build_2d_graph(
+                    f"Data Set vs Mean ({fmt_num_plain(mean)})",
+                    [
+                        {"name": "Mean", "x": [1, n], "y": [mean, mean], "color": "#10b981", "dash": "dash"},
+                        {"name": "Values", "x": list(range(1, n + 1)), "y": nums, "color": "#6366f1"},
+                    ],
+                    [{"x": idx, "y": v, "label": fmt_num_plain(v), "kind": "root"} for idx, v in enumerate(nums[:6], 1)],
+                    x_label="Index",
+                    y_label="Value",
+                ),
+            }
+
+    return None
+
+
+def _solve_special_equations(lhs_e: Expr, rhs_e: Expr, var: str) -> Optional[Dict[str, Any]]:
+    """Exact algebraic solvers for absolute value, radical, exponential, and logarithmic equations."""
+    # Orient so the non-constant side is on the left when one side is constant
+    l_const = not lhs_e.vars()
+    r_const = not rhs_e.vars()
+    if l_const and not r_const:
+        lhs_e, rhs_e = rhs_e, lhs_e
+    c_val = safe_eval_real(rhs_e, {})
+    if c_val is None or rhs_e.vars():
+        return None
+
+    # 1. Absolute Value: |a*x + b| = c
+    if isinstance(lhs_e, Func) and lhs_e.name == "abs":
+        lin = _extract_linear_sub(lhs_e.arg, var)
+        if lin is not None:
+            a, b = lin
+            if c_val < -1e-9:
+                return {
+                    "topic": "Algebra (Absolute Value Equation)",
+                    "difficulty": "Beginner",
+                    "final_answer_latex": r"\text{No real solution}",
+                    "summary": "An absolute value is always non-negative, so it cannot equal a negative number.",
+                    "steps": [{"title": "Check non-negativity", "explanation": f"|...| ≥ 0 cannot equal {fmt_num_plain(c_val)}.", "latex": r"\text{No solution}"}],
+                    "graph": None,
+                }
+            r1 = (c_val - b) / a
+            r2 = (-c_val - b) / a
+            roots = [r1] if abs(c_val) < 1e-9 else sorted([r1, r2])
+            ans_l = ",\\; ".join(f"{var} = {fmt_num(r)}" for r in roots)
+            lo, hi = min(roots) - 4.0, max(roots) + 4.0
+            xs, ys = sample_2d_curve(lhs_e, var, lo, hi)
+            kpts = [{"x": round(r, 4), "y": round(c_val, 4), "label": f"({fmt_num_plain(r)}, {fmt_num_plain(c_val)})", "kind": "root"} for r in roots]
+            return {
+                "topic": "Algebra (Absolute Value Equation)",
+                "difficulty": "Beginner",
+                "final_answer_latex": ans_l,
+                "summary": f"|{lhs_e.arg.to_plain()}| = {fmt_num_plain(c_val)} solves to " + ", ".join(f"{var} = {fmt_num_plain(r)}" for r in roots) + ".",
+                "steps": [
+                    {"title": "Split into positive and negative branches", "explanation": "Because |u| = c means u = +c or u = -c.", "latex": f"{lhs_e.arg.to_latex()} = {fmt_num(c_val)} \\quad\\text{{or}}\\quad {lhs_e.arg.to_latex()} = {fmt_num(-c_val)}"},
+                    {"title": f"Solve both linear branches for {var}", "explanation": f"Subtract {fmt_num_plain(b)} and divide by {fmt_num_plain(a)}.", "latex": ans_l},
+                ],
+                "graph": build_2d_graph(
+                    f"|{lhs_e.arg.to_plain()}| = {fmt_num_plain(c_val)}",
+                    [{"name": lhs_e.to_plain(), "x": xs, "y": ys, "color": "#6366f1"}, {"name": f"y = {fmt_num_plain(c_val)}", "x": [lo, hi], "y": [c_val, c_val], "color": "#10b981", "dash": "dash"}],
+                    kpts,
+                    x_label=var,
+                    y_label="y",
+                ),
+            }
+
+    # 2. Radical: sqrt(a*x + b) = c
+    if isinstance(lhs_e, Func) and lhs_e.name == "sqrt":
+        lin = _extract_linear_sub(lhs_e.arg, var)
+        if lin is not None:
+            a, b = lin
+            if c_val < -1e-9:
+                return {
+                    "topic": "Algebra (Radical Equation)",
+                    "difficulty": "Beginner",
+                    "final_answer_latex": r"\text{No real solution (}\sqrt{\cdot} \ge 0\text{)}",
+                    "summary": "The principal square root cannot equal a negative number.",
+                    "steps": [{"title": "Check principal root sign", "explanation": f"√(...) ≥ 0, so it cannot equal {fmt_num_plain(c_val)}.", "latex": r"\text{No solution}"}],
+                    "graph": None,
+                }
+            sol = (c_val * c_val - b) / a
+            lo, hi = sol - 5.0, sol + 5.0
+            xs, ys = sample_2d_curve(lhs_e, var, lo, hi)
+            return {
+                "topic": "Algebra (Radical Equation)",
+                "difficulty": "Beginner",
+                "final_answer_latex": f"{var} = {fmt_num(sol)}",
+                "summary": f"Squaring both sides gives {lhs_e.arg.to_plain()} = {fmt_num_plain(c_val**2)}, so {var} = {fmt_num_plain(sol)}.",
+                "steps": [
+                    {"title": "Square both sides to clear the radical", "explanation": f"Since RHS = {fmt_num_plain(c_val)} ≥ 0, squaring preserves real validity.", "latex": f"{lhs_e.arg.to_latex()} = {fmt_num(c_val)}^2 = {fmt_num(c_val**2)}"},
+                    {"title": f"Solve the resulting linear equation for {var}", "explanation": f"Verify domain {lhs_e.arg.to_plain()} = {fmt_num_plain(c_val**2)} ≥ 0.", "latex": f"{var} = {fmt_num(sol)}"},
+                ],
+                "graph": build_2d_graph(
+                    f"{lhs_e.to_plain()} = {fmt_num_plain(c_val)}",
+                    [{"name": lhs_e.to_plain(), "x": xs, "y": ys, "color": "#6366f1"}, {"name": f"y = {fmt_num_plain(c_val)}", "x": [lo, hi], "y": [c_val, c_val], "color": "#10b981", "dash": "dash"}],
+                    [{"x": round(sol, 4), "y": round(c_val, 4), "label": f"({fmt_num_plain(sol)}, {fmt_num_plain(c_val)})", "kind": "root"}],
+                ),
+            }
+
+    # 3. Exponential: b^(a*x + d) = c or exp(a*x + d) = c
+    exp_base_val = None
+    exp_arg = None
+    if isinstance(lhs_e, BinOp) and lhs_e.op == "^" and not lhs_e.left.vars():
+        bv = safe_eval_real(lhs_e.left, {})
+        if bv is not None and bv > 0 and abs(bv - 1.0) > 1e-9:
+            exp_base_val, exp_arg = bv, lhs_e.right
+    elif isinstance(lhs_e, Func) and lhs_e.name == "exp":
+        exp_base_val, exp_arg = math.e, lhs_e.arg
+
+    if exp_base_val is not None and exp_arg is not None:
+        lin = _extract_linear_sub(exp_arg, var)
+        if lin is not None:
+            a, d = lin
+            if c_val <= 0:
+                return {
+                    "topic": "Algebra (Exponential Equation)",
+                    "difficulty": "Intermediate",
+                    "final_answer_latex": r"\text{No real solution (exponential } > 0\text{)}",
+                    "summary": "A positive base raised to any real power is always strictly positive.",
+                    "steps": [{"title": "Check exponential positivity", "explanation": f"LHS > 0 for all real {var}, whereas RHS = {fmt_num_plain(c_val)} ≤ 0.", "latex": r"\text{No real solution}"}],
+                    "graph": None,
+                }
+            rhs_log = math.log(c_val) / math.log(exp_base_val)
+            sol = (rhs_log - d) / a
+            lo, hi = sol - 4.0, sol + 4.0
+            xs, ys = sample_2d_curve(lhs_e, var, lo, hi)
+            base_l = "e" if abs(exp_base_val - math.e) < 1e-9 else fmt_num(exp_base_val)
+            return {
+                "topic": "Algebra (Exponential Equation)",
+                "difficulty": "Intermediate",
+                "final_answer_latex": f"{var} = {fmt_num(sol)}",
+                "summary": f"Taking the logarithm converts {base_l}^({exp_arg.to_plain()}) = {fmt_num_plain(c_val)} into {var} = {fmt_num_plain(sol)}.",
+                "steps": [
+                    {"title": "Take natural logarithm of both sides", "explanation": "Bring down the exponent using ln(b^u) = u·ln(b).", "latex": f"({exp_arg.to_latex()}) \\ln({base_l}) = \\ln({fmt_num(c_val)})"},
+                    {"title": f"Isolate {var}", "explanation": f"Divide by ln({base_l}) and solve the linear equation.", "latex": f"{var} = {fmt_num(sol)}"},
+                ],
+                "graph": build_2d_graph(
+                    f"{lhs_e.to_plain()} = {fmt_num_plain(c_val)}",
+                    [{"name": lhs_e.to_plain(), "x": xs, "y": ys, "color": "#6366f1"}, {"name": f"y = {fmt_num_plain(c_val)}", "x": [lo, hi], "y": [c_val, c_val], "color": "#10b981", "dash": "dash"}],
+                    [{"x": round(sol, 4), "y": round(c_val, 4), "label": f"({fmt_num_plain(sol)}, {fmt_num_plain(c_val)})", "kind": "root"}],
+                ),
+            }
+
+    # 4. Logarithmic: ln(ax + d) = c, log(ax + d) = c, or ln(ax + d)/ln(b) = c
+    log_base = None
+    log_arg = None
+    if isinstance(lhs_e, Func) and lhs_e.name in ("ln", "log"):
+        log_base = math.e if lhs_e.name == "ln" else 10.0
+        log_arg = lhs_e.arg
+    elif isinstance(lhs_e, BinOp) and lhs_e.op == "/" and isinstance(lhs_e.left, Func) and lhs_e.left.name == "ln" and isinstance(lhs_e.right, Func) and lhs_e.right.name == "ln" and not lhs_e.right.arg.vars():
+        bv = safe_eval_real(lhs_e.right.arg, {})
+        if bv is not None and bv > 0 and abs(bv - 1.0) > 1e-9:
+            log_base, log_arg = bv, lhs_e.left.arg
+    if log_base is not None and log_arg is not None:
+        lin = _extract_linear_sub(log_arg, var)
+        if lin is not None:
+            a, d = lin
+            pow_v = log_base ** c_val
+            sol = (pow_v - d) / a
+            base_l = "e" if abs(log_base - math.e) < 1e-9 else fmt_num(log_base)
+            lo, hi = sol - 4.0, sol + 4.0
+            xs, ys = sample_2d_curve(lhs_e, var, lo, hi)
+            return {
+                "topic": "Algebra (Logarithmic Equation)",
+                "difficulty": "Intermediate",
+                "final_answer_latex": f"{var} = {fmt_num(sol)}",
+                "summary": f"Exponentiating both sides with base {fmt_num_plain(log_base)} yields {log_arg.to_plain()} = {fmt_num_plain(pow_v)}, so {var} = {fmt_num_plain(sol)}.",
+                "steps": [
+                    {"title": f"Exponentiate both sides with base {fmt_num_plain(log_base)}", "explanation": "Rewrite log_b(u) = c into exponential form u = b^c.", "latex": f"{log_arg.to_latex()} = {base_l}^{{{fmt_num(c_val)}}} = {fmt_num(pow_v)}"},
+                    {"title": f"Solve for {var} and check domain ({log_arg.to_plain()} > 0)", "explanation": f"Since {fmt_num_plain(pow_v)} > 0, the solution is valid.", "latex": f"{var} = {fmt_num(sol)}"},
+                ],
+                "graph": build_2d_graph(
+                    f"Logarithmic Solution {var} = {fmt_num_plain(sol)}",
+                    [{"name": lhs_e.to_plain(), "x": xs, "y": ys, "color": "#6366f1"}, {"name": f"y = {fmt_num_plain(c_val)}", "x": [lo, hi], "y": [c_val, c_val], "color": "#10b981", "dash": "dash"}],
+                    [{"x": round(sol, 4), "y": round(c_val, 4), "label": f"({fmt_num_plain(sol)}, {fmt_num_plain(c_val)})", "kind": "root"}],
+                ),
+            }
+
+    return None
+
+
 def _solve_equation_or_function(raw: str) -> Optional[Dict[str, Any]]:
     s = preprocess_math_input(raw)
-    s_clean = re.sub(
-        r"^(?:please\s+)?(?:solve|find|graph|plot|sketch|factor|simplify|evaluate|calculate|compute)\s+(?:for\s+[a-z]\s*:\s*)?",
-        "",
-        s,
-        flags=re.I,
-    ).strip()
+    s_clean = _strip_question_wrappers(s, strip_action_verbs=True)
 
     # Summation: sum_{k=1}^{10} k^2 or sum k=1 to 10 of k^2
     sm = re.match(r"^sum\s*_?\(?([a-z])\s*=\s*(-?\d+)\)?\s*(?:\^|\s+to\s+)\(?(-?\d+)\)?\s*(?:of\s+)?(.+)$", s_clean, re.I)
@@ -2275,7 +3576,6 @@ def _solve_equation_or_function(raw: str) -> Optional[Dict[str, Any]]:
                             "alt_method": f"Completing the square: {fmt_num_plain(a)}({var} {'+' if -vx >= 0 else '-'} {fmt_num_plain(abs(vx))})² {'+' if vy >= 0 else '-'} {fmt_num_plain(abs(vy))} = 0.",
                         }
                     else:
-                        # Negative discriminant -> Complex conjugate roots + Argand Plane!
                         re_p = -b / (2 * a)
                         im_p = math.sqrt(-disc) / (2 * abs(a))
                         z1 = complex(re_p, im_p)
@@ -2334,16 +3634,30 @@ def _solve_equation_or_function(raw: str) -> Optional[Dict[str, Any]]:
                         "graph": graph,
                     }
 
-            # Non-polynomial equation in 1 variable -> numerical root finder + 2D plot
-            xs, ys = sample_2d_curve(diff_e, var, -10.0, 10.0)
-            kpts = find_key_points_2d(diff_e, var, -10.0, 10.0)
+            # Exact algebraic handlers for absolute value, radical, exponential, and logarithmic equations
+            special = _solve_special_equations(lhs_e, rhs_e, var)
+            if special is not None:
+                return special
+
+            # Non-polynomial equation in 1 variable -> numerical root finder + 2D plot (scan [-10,10], widen to [-50,50] if empty)
+            lo_w, hi_w = -10.0, 10.0
+            kpts = find_key_points_2d(diff_e, var, lo_w, hi_w)
             roots_pts = [p for p in kpts if p["kind"] == "root"]
-            ans_l = ",\\; ".join(f"{var} \\approx {fmt_num(p['x'])}" for p in roots_pts) or r"\text{No real roots in }[-10, 10]"
+            if not roots_pts:
+                kpts_wide = find_key_points_2d(diff_e, var, -50.0, 50.0)
+                wide_roots = [p for p in kpts_wide if p["kind"] == "root"]
+                if wide_roots:
+                    roots_pts = wide_roots
+                    kpts = kpts_wide
+                    lo_w = min(p["x"] for p in wide_roots) - 5.0
+                    hi_w = max(p["x"] for p in wide_roots) + 5.0
+            xs, ys = sample_2d_curve(diff_e, var, lo_w, hi_w)
+            ans_l = ",\\; ".join(f"{var} \\approx {fmt_num(p['x'])}" for p in roots_pts) or f"\\text{{No real roots in }}[{int(lo_w)}, {int(hi_w)}]"
             return {
                 "topic": "Equations & Numerical Analysis",
                 "difficulty": "Intermediate",
                 "final_answer_latex": ans_l,
-                "summary": f"Solved {lhs_e.to_plain()} = {rhs_e.to_plain()} graphically and numerically on [-10, 10].",
+                "summary": f"Solved {lhs_e.to_plain()} = {rhs_e.to_plain()} graphically and numerically on [{int(lo_w)}, {int(hi_w)}].",
                 "steps": [
                     {"title": "Rewrite as a root-finding problem", "explanation": "Move all terms to one side so we look for where f(x) = 0.", "latex": f"f({var}) = {lhs_e.to_latex()} - \\left({rhs_e.to_latex()}\\right) = 0"},
                     {"title": "Locate intersections via bracketed bisection", "explanation": "Find sign changes and refine each root to high precision.", "latex": ans_l},
@@ -2351,8 +3665,8 @@ def _solve_equation_or_function(raw: str) -> Optional[Dict[str, Any]]:
                 "graph": build_2d_graph(
                     f"Solutions of {lhs_e.to_plain()} = {rhs_e.to_plain()}",
                     [
-                        {"name": f"LHS: {lhs_e.to_plain()}", "x": xs, "y": sample_2d_curve(lhs_e, var, -10.0, 10.0)[1], "color": "#6366f1"},
-                        {"name": f"RHS: {rhs_e.to_plain()}", "x": xs, "y": sample_2d_curve(rhs_e, var, -10.0, 10.0)[1], "color": "#10b981"},
+                        {"name": f"LHS: {lhs_e.to_plain()}", "x": xs, "y": sample_2d_curve(lhs_e, var, lo_w, hi_w)[1], "color": "#6366f1"},
+                        {"name": f"RHS: {rhs_e.to_plain()}", "x": xs, "y": sample_2d_curve(rhs_e, var, lo_w, hi_w)[1], "color": "#10b981"},
                     ],
                     roots_pts,
                 ),
@@ -2423,6 +3737,10 @@ def solve_math_problem(raw_problem: str) -> Dict[str, Any]:
 
     solvers = [
         _solve_word_problem,
+        _solve_probability_and_stats,
+        _solve_geometry,
+        _solve_trig_or_angle,
+        _solve_factor_or_expand,
         _solve_matrix_or_vector,
         _solve_calculus,
         _solve_3d_surface_or_curve,
@@ -2436,6 +3754,7 @@ def solve_math_problem(raw_problem: str) -> Dict[str, Any]:
     for solver in solvers:
         res = solver(text)
         if res is not None:
+            res["solved_offline"] = True
             res.setdefault("normalized_key", normalize_problem_key(text))
             res.setdefault("original_problem", text)
             res.setdefault("alt_method", "")
@@ -2446,22 +3765,42 @@ def solve_math_problem(raw_problem: str) -> Dict[str, Any]:
     if eq_match:
         res = _solve_equation_or_function(eq_match.group(1))
         if res is not None:
+            res["solved_offline"] = True
             res["normalized_key"] = normalize_problem_key(text)
             res["original_problem"] = text
             return res
 
     return {
-        "topic": "General Math Guidance",
-        "difficulty": "Intermediate",
+        "solved_offline": False,
+        "topic": "Requires Live AI Provider (Offline Limit)",
+        "difficulty": "Advanced",
         "original_problem": text,
         "normalized_key": normalize_problem_key(text),
-        "final_answer_latex": r"\text{Let's break this problem down together!}",
-        "summary": "I've structured a step-by-step problem-solving strategy below. You can also share an explicit equation (e.g., `x^2 - 5x + 6 = 0`, `d/dx(sin(x)*x^2)`, `z = x^2 - y^2`, or `(3+4i)/(1-2i)`) for exact symbolic solving and live interactive graphs.",
+        "final_answer_latex": r"\text{Configure a Free AI Key to solve open-ended problems}",
+        "summary": (
+            f"The built-in offline symbolic solver cannot directly solve \"{text}\" without a live AI model "
+            "(it requires open-ended natural language reasoning or a problem type outside the offline CAS)."
+        ),
         "steps": [
-            {"title": "Step 1: Identify Knowns and Unknowns", "explanation": f"Read the prompt carefully: \"{text}\". Assign variables (like x, y, or t) to every unknown quantity.", "latex": r"\text{Define variables: } x, y, \dots"},
-            {"title": "Step 2: Translate Relationships into Equations", "explanation": "Write down the mathematical constraints connecting your knowns and unknowns.", "latex": r"\text{LHS}(x) = \text{RHS}(x)"},
-            {"title": "Step 3: Ask a Specific Follow-up or Share a Photo", "explanation": "Reply in this thread with the equation you want to check, or click the '+' button to upload a handwritten note!", "latex": r"\text{Ready for your follow-up! } \checkmark"},
+            {
+                "title": "Why the offline engine stopped here",
+                "explanation": (
+                    f"EulerAI's offline Python CAS handles equations, algebra, polynomials, trigonometry, calculus, "
+                    "matrices/vectors, geometry, probability/statistics, and standard word problems with zero keys. "
+                    f"However, \"{text}\" goes beyond deterministic symbolic parsing."
+                ),
+                "latex": r"\text{Offline Symbolic Limit Reached}",
+            },
+            {
+                "title": "Enable 100% Free Live AI Tutoring (1-Minute Setup)",
+                "explanation": (
+                    "Go to Admin Console → 🤖 AI Engine & Free Keys and paste a free API key from Google Gemini "
+                    "(aistudio.google.com/apikey), Groq Cloud (console.groq.com/keys), or OpenRouter (openrouter.ai/settings/keys)—"
+                    "or set GEMINI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY in your environment variables."
+                ),
+                "latex": r"\text{GEMINI\_API\_KEY / GROQ\_API\_KEY / OPENROUTER\_API\_KEY}",
+            },
         ],
         "graph": None,
-        "alt_method": "Try rephrasing with explicit math syntax or using the interactive math keyboard below the search bar.",
+        "alt_method": "Alternatively, rephrase the question as an explicit equation or expression (e.g., `x^2 - 5x + 6 = 0`, `Factor x^2 - 9`, `d/dx(x*sin(x))`).",
     }

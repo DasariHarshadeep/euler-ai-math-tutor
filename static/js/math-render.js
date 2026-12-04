@@ -63,17 +63,34 @@ export function inputToPreviewLatex(raw) {
 
 /**
  * Render prose containing inline $...$, $$...$$, **bold**, and `code`.
+ * Extracts math spans BEFORE HTML-escaping so KaTeX receives unescaped LaTeX
+ * (preventing &#39; / &lt; / &amp; errors) while keeping prose XSS-safe.
  */
 export function renderTutorMarkdown(text) {
   if (!text) return "";
-  const safe = escapeHtml(text);
+  const slots = [];
+  const stash = (renderedHtml) => {
+    const token = `\u0000MATH${slots.length}MATH\u0000`;
+    slots.push(renderedHtml);
+    return token;
+  };
+
+  let src = String(text);
   // Display math $$...$$
-  let html = safe.replace(/\$\$([\s\S]+?)\$\$/g, (_, expr) => `<div style="margin:0.5rem 0;">${renderLatex(expr, true)}</div>`);
-  // Inline math $...$
-  html = html.replace(/\$([^$\n]+?)\$/g, (_, expr) => renderLatex(expr, false));
+  src = src.replace(/\$\$([\s\S]+?)\$\$/g, (_, expr) =>
+    stash(`<div style="margin:0.5rem 0;">${renderLatex(expr, true)}</div>`)
+  );
+  // Inline math $...$ (skip plain currency like "$80 and $60" where spaces border $)
+  src = src.replace(/\$(?!\s)([^$\n]+?)(?<!\s)\$/g, (_, expr) =>
+    stash(renderLatex(expr, false))
+  );
+
+  let html = escapeHtml(src);
   // Bold **...**
   html = html.replace(/\*\*([^*\n]+?)\*\*/g, "<strong>$1</strong>");
   // Inline code `...`
   html = html.replace(/`([^`\n]+?)`/g, "<code>$1</code>");
+  // Restore rendered KaTeX spans
+  html = html.replace(/\u0000MATH(\d+)MATH\u0000/g, (_, idx) => slots[Number(idx)] || "");
   return html;
 }

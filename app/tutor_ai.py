@@ -108,15 +108,17 @@ def mask_api_key(key: str) -> str:
 def build_failover_chain(settings: Optional[Dict[str, str]] = None, advance_rotation: bool = True) -> List[Tuple[str, str, str]]:
     """Build ordered failover list of (provider, api_key, model) based on configured keys and routing mode.
 
-    - If ai_provider == 'builtin': returns [] (forces local symbolic engine).
-    - If ai_provider == 'auto': auto-rotates across all configured free providers (Gemini, Groq, OpenRouter).
-    - If ai_provider is a specific provider ('gemini'|'groq'|'openrouter'): places it first, then appends
-      all other configured free providers as automatic failover backups if rate-limited or unreachable!
+    - Whenever any free AI provider key (Gemini, Groq, OpenRouter) is configured either in
+      Environment Variables or in Admin Settings, requests are routed to the live AI model(s) first.
+    - If ai_provider is a specific provider ('gemini'|'groq'|'openrouter'), it is placed first
+      with all other configured providers appended as automatic failover backups.
+    - If ai_provider is 'auto' (or keys exist alongside a legacy 'builtin' setting), traffic
+      auto-rotates cleanly across all configured free providers.
+    - Returns [] only when NO provider keys are configured anywhere (or force_builtin='true').
     """
     global _ROTATION_COUNTER
     settings = settings or {}
-    mode = (settings.get("ai_provider") or "auto").strip().lower()
-    if mode == "builtin":
+    if str(settings.get("force_builtin") or "").strip().lower() == "true":
         return []
 
     configured: List[Tuple[str, str, str]] = []
@@ -128,12 +130,14 @@ def build_failover_chain(settings: Optional[Dict[str, str]] = None, advance_rota
     if not configured:
         return []
 
+    mode = (settings.get("ai_provider") or "auto").strip().lower()
     if mode in ("gemini", "groq", "openrouter"):
         primary = [c for c in configured if c[0] == mode]
         backups = [c for c in configured if c[0] != mode]
-        return primary + backups
+        if primary:
+            return primary + backups
 
-    # mode == 'auto' -> rotate cleanly across configured free providers to spread free-tier rate limits
+    # Rotate cleanly across configured free providers to spread free-tier rate limits
     if len(configured) > 1:
         with _ROTATION_LOCK:
             offset = _ROTATION_COUNTER % len(configured)
@@ -144,22 +148,172 @@ def build_failover_chain(settings: Optional[Dict[str, str]] = None, advance_rota
 
 
 # ---------------------------------------------------------------------------
-# Low-Level Provider HTTP Invokers
+# Low-Level Provider HTTP Invokers & LaTeX-Safe JSON Extraction
 # ---------------------------------------------------------------------------
 
-def _call_gemini_raw(api_key: str, model: str, prompt: str, temperature: float = 0.25, timeout: int = 20) -> Tuple[Optional[str], Optional[str]]:
+def _extract_gemini_text(data: Dict[str, Any]) -> str:
+    """Safely extract text across multi-part Gemini responses, skipping thinking parts."""
+    candidates = data.get("candidates") or []
+    if not candidates:
+        return ""
+    parts = (candidates[0].get("content") or {}).get("parts") or []
+    chunks = []
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        if part.get("thought") is True:
+            continue
+        txt = part.get("text")
+        if isinstance(txt, str) and txt:
+            chunks.append(txt)
+    return "\n".join(chunks).strip()
+
+
+def _escape_unescaped_latex_in_json(raw: str) -> str:
+    """Escape raw LaTeX backslashes and literal newlines inside JSON string literals."""
+    out: List[str] = []
+    i = 0
+    n = len(raw)
+    in_str = False
+    while i < n:
+        ch = raw[i]
+        if not in_str:
+            if ch == '"':
+                in_str = True
+            out.append(ch)
+            i += 1
+            continue
+
+        if ch == '"':
+            in_str = False
+            out.append(ch)
+            i += 1
+            continue
+
+        if ch == "\n":
+            out.append("\\n")
+            i += 1
+            continue
+        if ch == "\r":
+            out.append("\\r")
+            i += 1
+            continue
+        if ch == "\t":
+            out.append("\\t")
+            i += 1
+            continue
+
+        if ch == "\\" and i + 1 < n:
+            nxt = raw[i + 1]
+            if nxt in ('"', "\\", "/"):
+                out.append("\\" + nxt)
+                i += 2
+                continue
+            if nxt == "u" and i + 5 < n and all(c in "0123456789abcdefABCDEF" for c in raw[i + 2 : i + 6]):
+                out.append(raw[i : i + 6])
+                i += 6
+                continue
+            if nxt in ("n", "r", "t", "b", "f"):
+                after = raw[i + 2] if i + 2 < n else ""
+                if after.isalpha():
+                    out.append("\\\\" + nxt)
+                else:
+                    out.append("\\" + nxt)
+                i += 2
+                continue
+            out.append("\\\\" + nxt)
+            i += 2
+            continue
+
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _restore_latex_control_chars(obj: Any, field_name: str = "") -> Any:
+    """Restore LaTeX commands corrupted when JSON decoded \\f, \\b, \\t, \\r, \\n."""
+    if isinstance(obj, dict):
+        return {k: _restore_latex_control_chars(v, k) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_restore_latex_control_chars(item, field_name) for item in obj]
+    if isinstance(obj, str):
+        s = obj.replace("\x0c", r"\f").replace("\x08", r"\b")
+        s = re.sub(r"\t([a-zA-Z])", r"\\t\1", s)
+        s = re.sub(r"\r([a-zA-Z])", r"\\r\1", s)
+        if any(tag in field_name for tag in ("latex", "formula", "answer", "graph")):
+            s = re.sub(r"\n(eq\b|abla\b|ot\b|otin\b|u\b|exists\b|parallel\b|ewline\b)", r"\\n\1", s)
+        return s
+    return obj
+
+
+def _extract_balanced_json_object(text: str) -> Optional[str]:
+    """Find the outermost balanced `{...}` object while respecting JSON strings."""
+    start = text.find("{")
+    if start == -1:
+        return None
+    depth = 0
+    in_str = False
+    escape = False
+    for idx in range(start, len(text)):
+        ch = text[idx]
+        if in_str:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : idx + 1]
+    return text[start:]
+
+
+def _parse_llm_json(raw_reply: str) -> Optional[Dict[str, Any]]:
+    """Robustly parse JSON returned by an LLM, tolerating markdown fences and LaTeX backslashes."""
+    cleaned = re.sub(r"<think>[\s\S]*?</think>", "", raw_reply or "").strip()
+    fence = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", cleaned, re.I)
+    if fence:
+        cleaned = fence.group(1).strip()
+
+    candidate = _extract_balanced_json_object(cleaned) or cleaned
+    if not candidate.startswith("{"):
+        return None
+
+    for attempt_text in (candidate, _escape_unescaped_latex_in_json(candidate)):
+        try:
+            parsed = json.loads(attempt_text)
+            if isinstance(parsed, dict):
+                return _restore_latex_control_chars(parsed)
+        except Exception:
+            continue
+    return None
+
+
+def _call_gemini_raw(api_key: str, model: str, prompt: str, temperature: float = 0.25, timeout: int = 28) -> Tuple[Optional[str], Optional[str]]:
     mdl = model or "gemini-2.5-flash"
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent?key={api_key}"
+    gen_cfg: Dict[str, Any] = {"temperature": temperature}
+    if "Return ONLY valid JSON" in prompt:
+        gen_cfg["responseMimeType"] = "application/json"
     payload = json.dumps({
         "system_instruction": {"parts": [{"text": ZERO_PRIOR_KNOWLEDGE_SYSTEM_PROMPT}]},
         "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": temperature},
+        "generationConfig": gen_cfg,
     }).encode("utf-8")
     req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-            text = data["candidates"][0]["content"]["parts"][0]["text"]
+            text = _extract_gemini_text(data)
+            if not text:
+                return None, "Empty candidate text from Gemini"
             return text, None
     except urllib.error.HTTPError as e:
         err_body = ""
@@ -179,7 +333,7 @@ def _call_openai_compat_raw(
     user_prompt: str,
     extra_headers: Optional[Dict[str, str]] = None,
     temperature: float = 0.25,
-    timeout: int = 22,
+    timeout: int = 28,
 ) -> Tuple[Optional[str], Optional[str]]:
     headers = {
         "Content-Type": "application/json",
@@ -214,7 +368,7 @@ def _call_openai_compat_raw(
         return None, str(exc)
 
 
-def _invoke_provider(provider: str, api_key: str, model: str, prompt: str, temperature: float = 0.25, timeout: int = 20) -> Tuple[Optional[str], Optional[str]]:
+def _invoke_provider(provider: str, api_key: str, model: str, prompt: str, temperature: float = 0.25, timeout: int = 28) -> Tuple[Optional[str], Optional[str]]:
     if provider == "gemini":
         return _call_gemini_raw(api_key, model, prompt, temperature=temperature, timeout=timeout)
     if provider == "groq":
@@ -313,21 +467,51 @@ def test_ai_provider_connection(
 # Master Solve Pipeline (Symbolic + Graph + Multi-Provider AI Failover)
 # ---------------------------------------------------------------------------
 
+def _sanitize_provider_error(err: str) -> str:
+    """Strip any accidental key-like tokens before showing diagnostic info."""
+    s = re.sub(r"(?:AIza|gsk_|sk-or-)[A-Za-z0-9_\-]+", "[REDACTED_KEY]", str(err or ""))
+    return s[:160]
+
+
+def _wrap_prose_as_solution(problem: str, raw_reply: str, sol: Dict[str, Any]) -> Dict[str, Any]:
+    """Convert non-JSON AI prose response into structured steps so a live AI answer is never discarded."""
+    cleaned = re.sub(r"<think>[\s\S]*?</think>", "", raw_reply or "").strip()
+    paragraphs = [p.strip() for p in re.split(r"\n{2,}", cleaned) if p.strip()]
+    steps = []
+    for idx, para in enumerate(paragraphs[:8], 1):
+        first_line = para.splitlines()[0].lstrip("#*-0123456789. ").strip()[:72]
+        steps.append({
+            "title": first_line or f"Step {idx}",
+            "tool_used": sol.get("topic") or "AI Mathematical Reasoning",
+            "explanation": para,
+            "why_detail": "Direct explanation generated by the live AI tutor.",
+            "latex": "",
+        })
+    sol["summary"] = paragraphs[-1][:360] if paragraphs else cleaned[:360]
+    if steps:
+        sol["steps"] = steps
+    return sol
+
+
 def solve_with_full_pedagogy(problem: str, settings: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """Solve any math problem with zero-prior-knowledge pedagogy, automatic 2D/3D/Complex graph, and multi-provider failover."""
     sol = solve_math_problem(problem)
+    solved_offline = bool(sol.get("solved_offline", True))
     sol = enrich_solution_pedagogy(problem, sol)
 
     chain = build_failover_chain(settings, advance_rotation=False)
     if chain:
+        ref_block = (
+            f"\nVerified symbolic reference (preserve exact numerical/algebraic accuracy if applicable):\n"
+            f"- Topic: {sol.get('topic')}\n"
+            f"- Reference Answer LaTeX: {sol.get('final_answer_latex')}\n"
+            if solved_offline
+            else "\nNote: Solve this custom problem completely from scratch with full mathematical rigor.\n"
+        )
         prompt = f"""Solve and teach this math problem with Zero-Prior-Knowledge rigor:
 Problem: {problem}
-
-Verified symbolic reference (preserve exact numerical/algebraic accuracy if applicable):
-- Topic: {sol.get('topic')}
-- Reference Answer LaTeX: {sol.get('final_answer_latex')}
-
-Return ONLY valid JSON (no markdown fences) matching this exact schema:
+{ref_block}
+Return ONLY valid JSON (escape all backslashes in LaTeX as \\\\, no markdown fences) matching this exact schema:
 {{
   "topic": "Short topic name",
   "difficulty": "Beginner | Intermediate | Advanced",
@@ -362,55 +546,137 @@ Return ONLY valid JSON (no markdown fences) matching this exact schema:
 }}"""
         raw_reply, winner, winner_model, failover_errors = invoke_with_failover(prompt, settings, temperature=0.2)
         if raw_reply and winner != "builtin":
-            try:
-                m = re.search(r"\{[\s\S]*\}", raw_reply)
-                if m:
-                    parsed = json.loads(m.group(0))
-                    if isinstance(parsed.get("steps"), list) and parsed.get("steps"):
-                        sol["topic"] = parsed.get("topic") or sol["topic"]
-                        sol["difficulty"] = parsed.get("difficulty") or sol["difficulty"]
-                        sol["summary"] = parsed.get("summary") or sol["summary"]
-                        sol["final_answer_latex"] = parsed.get("final_answer_latex") or sol["final_answer_latex"]
-                        sol["steps"] = parsed["steps"]
+            parsed = _parse_llm_json(raw_reply)
+            if parsed and isinstance(parsed.get("steps"), list) and parsed.get("steps"):
+                sol["topic"] = parsed.get("topic") or sol["topic"]
+                sol["difficulty"] = parsed.get("difficulty") or sol["difficulty"]
+                sol["summary"] = parsed.get("summary") or sol["summary"]
+                sol["final_answer_latex"] = parsed.get("final_answer_latex") or sol["final_answer_latex"]
+                sol["steps"] = parsed["steps"]
+                sol["solved_offline"] = True
 
-                        # Auto-generate interactive 2D/3D/Complex graph from AI's graph_expression if local solver didn't produce one!
-                        ai_graph_expr = (parsed.get("graph_expression") or "").strip()
-                        if not sol.get("graph") and ai_graph_expr:
-                            try:
-                                g_sol = solve_math_problem(ai_graph_expr)
-                                if g_sol.get("graph"):
-                                    sol["graph"] = g_sol["graph"]
-                                    _attach_interactive_sliders(ai_graph_expr, sol)
-                            except Exception:
-                                pass
+                # Auto-generate interactive 2D/3D/Complex graph from AI's graph_expression if local solver didn't produce one!
+                ai_graph_expr = (parsed.get("graph_expression") or "").strip()
+                if not sol.get("graph") and ai_graph_expr:
+                    try:
+                        g_sol = solve_math_problem(ai_graph_expr)
+                        if g_sol.get("graph"):
+                            sol["graph"] = g_sol["graph"]
+                            _attach_interactive_sliders(ai_graph_expr, sol)
+                    except Exception:
+                        pass
 
-                        engine_label = f"{PROVIDER_META[winner]['name'].split(' (')[0]} · {winner_model}"
-                        if failover_errors:
-                            engine_label += " (Auto-Failover)"
-                        sol["pedagogy"] = {
-                            "concept_brief": parsed.get("concept_brief") or sol["pedagogy"]["concept_brief"],
-                            "exam_steps": parsed.get("exam_steps") or sol["pedagogy"]["exam_steps"],
-                            "hints": parsed.get("hints") or sol["pedagogy"]["hints"],
-                            "ai_engine": engine_label,
-                            "provider": winner,
-                        }
-                        return sol
-            except Exception:
-                pass
+                engine_label = f"{PROVIDER_META[winner]['name'].split(' (')[0]} · {winner_model}"
+                if failover_errors:
+                    engine_label += " (Auto-Failover)"
+                sol["pedagogy"] = {
+                    "concept_brief": parsed.get("concept_brief") or sol["pedagogy"]["concept_brief"],
+                    "exam_steps": parsed.get("exam_steps") or sol["pedagogy"]["exam_steps"],
+                    "hints": parsed.get("hints") or sol["pedagogy"]["hints"],
+                    "ai_engine": engine_label,
+                    "provider": winner,
+                }
+                return sol
+
+            # Graceful fallback if LLM replied with prose rather than JSON
+            if len(raw_reply.strip()) >= 15:
+                sol = _wrap_prose_as_solution(problem, raw_reply, sol)
+                sol["solved_offline"] = True
+                engine_label = f"{PROVIDER_META[winner]['name'].split(' (')[0]} · {winner_model}"
+                sol["pedagogy"]["ai_engine"] = engine_label
+                sol["pedagogy"]["provider"] = winner
+                return sol
+
+        if failover_errors and not solved_offline:
+            diag = "; ".join(_sanitize_provider_error(e) for e in failover_errors[:3])
+            sol["summary"] = (
+                f"{sol['summary']} (Live AI call attempted and failed: {diag}. "
+                "Verify your API key/quota in Admin Console → 🤖 AI Engine & Free Keys.)"
+            )
 
     sol["pedagogy"]["ai_engine"] = "EulerAI Symbolic + Zero-Prior-Knowledge Engine"
     sol["pedagogy"]["provider"] = "builtin"
     return sol
 
 
-def scan_math_image(image_data_url: str, source_kind: str = "photo", settings: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
-    """Extract a math equation/problem from a photo or handwriting canvas image.
+def _vision_ocr_gemini(api_key: str, model: str, mime: str, b64_data: str, ocr_prompt: str) -> Optional[Dict[str, Any]]:
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+    payload = json.dumps({
+        "contents": [{
+            "parts": [
+                {"inline_data": {"mime_type": mime, "data": b64_data}},
+                {"text": ocr_prompt},
+            ]
+        }],
+        "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
+    }).encode("utf-8")
+    req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=28) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+        txt = _extract_gemini_text(data)
+        parsed = _parse_llm_json(txt)
+        extracted = (parsed.get("extracted_math") or "").strip() if parsed else txt.strip()
+        if extracted:
+            return {
+                "ok": True,
+                "extracted_math": extracted,
+                "engine": f"Google Gemini Vision ({model})",
+                "confidence": (parsed or {}).get("confidence", "high"),
+                "notes": (parsed or {}).get("notes", "Extracted via Gemini Vision OCR."),
+            }
+    return None
 
-    Tries in order:
-    1. Google Gemini Vision (`gemini-2.5-flash`) if GEMINI_API_KEY is configured
-    2. Groq Cloud Free Vision (`meta-llama/llama-4-scout-17b-16e-instruct`) if GROQ_API_KEY is configured
-    3. OpenRouter Free Vision (`google/gemini-2.0-flash-exp:free`) if OPENROUTER_API_KEY is configured
-    4. Built-in SVG vector math text reader / client-side Tesseract.js OCR trigger
+
+def _vision_ocr_openai(prov: str, api_key: str, mime: str, b64_data: str, ocr_prompt: str) -> Optional[Dict[str, Any]]:
+    if mime not in ("image/png", "image/jpeg", "image/jpg", "image/webp"):
+        return None
+    if prov == "groq":
+        url = "https://api.groq.com/openai/v1/chat/completions"
+        mdl = "meta-llama/llama-4-scout-17b-16e-instruct"
+        engine = "Groq Vision (Llama 4 Scout)"
+        headers = {"Content-Type": "application/json", "Authorization": f"Bearer {api_key}", "User-Agent": "EulerAI-Math-Tutor/2.0"}
+    else:
+        url = "https://openrouter.ai/api/v1/chat/completions"
+        mdl = "google/gemini-2.0-flash-exp:free"
+        engine = "OpenRouter Vision (Gemini 2.0 Flash Free)"
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+            "HTTP-Referer": "https://euler-ai-math-tutor.onrender.com",
+            "X-Title": "EulerAI Math Tutor",
+        }
+    payload = json.dumps({
+        "model": mdl,
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": ocr_prompt},
+                {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64_data}"}},
+            ],
+        }],
+        "temperature": 0.1,
+    }).encode("utf-8")
+    req = urllib.request.Request(url, data=payload, headers=headers)
+    with urllib.request.urlopen(req, timeout=28) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+        txt = data["choices"][0]["message"]["content"].strip()
+        parsed = _parse_llm_json(txt)
+        extracted = (parsed.get("extracted_math") or "").strip() if parsed else txt.strip()
+        if extracted:
+            return {
+                "ok": True,
+                "extracted_math": extracted,
+                "engine": engine,
+                "confidence": (parsed or {}).get("confidence", "high"),
+                "notes": (parsed or {}).get("notes", f"Extracted via {engine}."),
+            }
+    return None
+
+
+def scan_math_image(image_data_url: str, source_kind: str = "photo", settings: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """Extract a math equation/problem (or multi-line rough work) from a photo or handwriting canvas image.
+
+    Tries configured free AI Vision providers in active failover order, then SVG vector text / browser OCR fallback.
     """
     m = re.match(r"^data:(image/[a-zA-Z0-9.+\-]+);base64,(.+)$", (image_data_url or "").strip(), re.S)
     if not m:
@@ -420,134 +686,40 @@ def scan_math_image(image_data_url: str, source_kind: str = "photo", settings: O
     b64_data = m.group(2)
     settings = settings or {}
 
-    ocr_prompt = (
-        "Read the mathematics question, equation, or word problem in this image. "
-        "Return ONLY valid JSON (no markdown fences): "
-        "{\"extracted_math\": \"clean plain/LaTeX math problem ready to solve\", "
-        "\"confidence\": \"high|medium|low\", \"notes\": \"brief note\"}. "
-        "Examples of extracted_math: 'x^2 - 5x + 6 = 0', 'd/dx (x^3 - 3x)', 'integrate x^2 from 0 to 3'."
-    )
+    if source_kind == "rough_work":
+        ocr_prompt = (
+            "Transcribe EVERY line of the student's handwritten math rough work in this image verbatim, separated by newlines. "
+            "Do NOT correct mistakes or solve it. Return ONLY valid JSON (no markdown fences): "
+            '{"extracted_math": "line 1\\nline 2\\n...", "confidence": "high|medium|low", "notes": "brief note"}.'
+        )
+    else:
+        ocr_prompt = (
+            "Read the mathematics question, equation, or word problem in this image. "
+            "Return ONLY valid JSON (no markdown fences): "
+            '{"extracted_math": "clean plain/LaTeX math problem ready to solve", '
+            '"confidence": "high|medium|low", "notes": "brief note"}. '
+            "Examples of extracted_math: 'x^2 - 5x + 6 = 0', 'd/dx (x^3 - 3x)', 'integrate x^2 from 0 to 3'."
+        )
 
-    # 1. Google Gemini Free Vision
-    gemini_key = get_effective_gemini_key(settings)
-    if gemini_key:
-        model = get_provider_model("gemini", settings)
-        try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={gemini_key}"
-            payload = json.dumps({
-                "contents": [{
-                    "parts": [
-                        {"inline_data": {"mime_type": mime, "data": b64_data}},
-                        {"text": ocr_prompt},
-                    ]
-                }],
-                "generationConfig": {"temperature": 0.1},
-            }).encode("utf-8")
-            req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                txt = data["candidates"][0]["content"]["parts"][0]["text"].strip()
-                jm = re.search(r"\{[\s\S]*\}", txt)
-                if jm:
-                    parsed = json.loads(jm.group(0))
-                    extracted = (parsed.get("extracted_math") or "").strip()
-                    if extracted:
-                        return {
-                            "ok": True,
-                            "extracted_math": extracted,
-                            "engine": f"Google Gemini Vision ({model})",
-                            "confidence": parsed.get("confidence", "high"),
-                            "notes": parsed.get("notes", "Extracted via Gemini Vision OCR."),
-                        }
-        except Exception:
-            pass
+    chain = build_failover_chain(settings, advance_rotation=False)
+    ordered_providers: List[Tuple[str, str, str]] = list(chain)
+    seen = {p for p, _, _ in ordered_providers}
+    for prov in ("gemini", "groq", "openrouter"):
+        if prov not in seen:
+            k = get_effective_provider_key(prov, settings)
+            if k:
+                ordered_providers.append((prov, k, get_provider_model(prov, settings)))
 
-    # 2. Groq Cloud Free Multimodal Vision (`meta-llama/llama-4-scout-17b-16e-instruct`)
-    groq_key = get_effective_provider_key("groq", settings)
-    if groq_key and mime in ("image/png", "image/jpeg", "image/jpg", "image/webp"):
+    for prov, key, model in ordered_providers:
         try:
-            vision_msg = [{
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": ocr_prompt},
-                    {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64_data}"}},
-                ],
-            }]
-            payload = json.dumps({
-                "model": "meta-llama/llama-4-scout-17b-16e-instruct",
-                "messages": vision_msg,
-                "temperature": 0.1,
-            }).encode("utf-8")
-            req = urllib.request.Request(
-                "https://api.groq.com/openai/v1/chat/completions",
-                data=payload,
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {groq_key}",
-                    "User-Agent": "EulerAI-Math-Tutor/2.0",
-                },
-            )
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                txt = data["choices"][0]["message"]["content"].strip()
-                jm = re.search(r"\{[\s\S]*\}", txt)
-                if jm:
-                    parsed = json.loads(jm.group(0))
-                    extracted = (parsed.get("extracted_math") or "").strip()
-                    if extracted:
-                        return {
-                            "ok": True,
-                            "extracted_math": extracted,
-                            "engine": "Groq Vision (Llama 4 Scout)",
-                            "confidence": parsed.get("confidence", "high"),
-                            "notes": parsed.get("notes", "Extracted via Groq Vision OCR."),
-                        }
+            if prov == "gemini":
+                res = _vision_ocr_gemini(key, model, mime, b64_data, ocr_prompt)
+            else:
+                res = _vision_ocr_openai(prov, key, mime, b64_data, ocr_prompt)
+            if res:
+                return res
         except Exception:
-            pass
-
-    # 3. OpenRouter Free Multimodal Vision (`google/gemini-2.0-flash-exp:free`)
-    or_key = get_effective_provider_key("openrouter", settings)
-    if or_key and mime in ("image/png", "image/jpeg", "image/jpg", "image/webp"):
-        try:
-            vision_msg = [{
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": ocr_prompt},
-                    {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64_data}"}},
-                ],
-            }]
-            payload = json.dumps({
-                "model": "google/gemini-2.0-flash-exp:free",
-                "messages": vision_msg,
-                "temperature": 0.1,
-            }).encode("utf-8")
-            req = urllib.request.Request(
-                "https://openrouter.ai/api/v1/chat/completions",
-                data=payload,
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {or_key}",
-                    "HTTP-Referer": "https://euler-ai-math-tutor.onrender.com",
-                    "X-Title": "EulerAI Math Tutor",
-                },
-            )
-            with urllib.request.urlopen(req, timeout=22) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                txt = data["choices"][0]["message"]["content"].strip()
-                jm = re.search(r"\{[\s\S]*\}", txt)
-                if jm:
-                    parsed = json.loads(jm.group(0))
-                    extracted = (parsed.get("extracted_math") or "").strip()
-                    if extracted:
-                        return {
-                            "ok": True,
-                            "extracted_math": extracted,
-                            "engine": "OpenRouter Vision (Gemini 2.0 Flash Free)",
-                            "confidence": parsed.get("confidence", "high"),
-                            "notes": parsed.get("notes", "Extracted via OpenRouter Vision OCR."),
-                        }
-        except Exception:
-            pass
+            continue
 
     # 4. Built-in SVG vector math text reader
     if mime == "image/svg+xml":
@@ -703,7 +875,7 @@ def generate_followup_reply(
         if candidate and (re.search(r"\d", candidate) or any(op in candidate for op in ("=", "d/dx", "sin", "cos", "x^", "z =", "r ="))):
             try:
                 sub = solve_with_full_pedagogy(candidate, settings)
-                if sub.get("topic") != "General Math Guidance":
+                if sub.get("solved_offline", True):
                     return {
                         "content": f"Here is the deep breakdown for `{candidate}`:\n\n{sub['summary']}",
                         "latex": sub.get("final_answer_latex", ""),

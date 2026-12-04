@@ -613,10 +613,11 @@ function renderSettingsTab(settings, currentUser, onSettingsUpdated) {
         </div>
         <div style="display:grid;gap:0.45rem;width:270px;">
           <select id="set-ai-provider" class="input">
-            <option value="builtin" ${settings.ai_provider === "builtin" ? "selected" : ""}>Built-in Symbolic Fallback (No Key)</option>
+            <option value="auto" ${settings.ai_provider === "auto" ? "selected" : ""}>🔀 Auto-Rotate / Best Available (Recommended)</option>
             <option value="gemini" ${settings.ai_provider === "gemini" ? "selected" : ""}>1. Google Gemini Free API</option>
             <option value="groq" ${settings.ai_provider === "groq" ? "selected" : ""}>2. Groq Cloud Free API</option>
             <option value="openrouter" ${settings.ai_provider === "openrouter" ? "selected" : ""}>3. OpenRouter Free Models</option>
+            <option value="builtin" ${settings.ai_provider === "builtin" ? "selected" : ""}>Built-in Symbolic Fallback (No Key)</option>
           </select>
           <input id="set-ai-model" class="input input-sm" list="free-model-presets" value="${escapeHtml(settings.ai_model || "gemini-2.5-flash")}" placeholder="Model ID" />
           <datalist id="free-model-presets">
@@ -690,6 +691,7 @@ function renderSettingsTab(settings, currentUser, onSettingsUpdated) {
   const provSel = document.getElementById("set-ai-provider");
   const modelInp = document.getElementById("set-ai-model");
   const defaultModels = {
+    auto: "gemini-2.5-flash",
     gemini: "gemini-2.5-flash",
     groq: "llama-3.3-70b-versatile",
     openrouter: "deepseek/deepseek-r1:free",

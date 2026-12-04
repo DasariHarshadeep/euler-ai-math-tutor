@@ -307,6 +307,96 @@ def _build_concept_brief(raw_problem: str, sol: Dict[str, Any]) -> Dict[str, Any
             ],
         }
 
+    if "factor" in topic or "expansion" in topic:
+        return {
+            "concept_name": "Polynomial Factoring & Distributive Expansion",
+            "plain_english": (
+                "Factoring rewrites a sum of terms as a product of irreducible blocks so each root can be read off "
+                "immediately via the Zero Product Property. Expanding reverses the process using the distributive law."
+            ),
+            "why_it_applies": f"For `{prob}`, writing the polynomial in descending powers reveals its roots and linear factors.",
+            "governing_formula": r"a(x - r_1)(x - r_2)\cdots(x - r_n) = 0",
+            "symbols_legend": [
+                {"symbol": "r_k", "meaning": "A root (zero) where P(r_k) = 0, corresponding to factor (x - r_k)"},
+                {"symbol": "a", "meaning": "Leading coefficient scaling the polynomial curve"},
+            ],
+        }
+
+    if "trigonometry" in topic or "angle" in topic:
+        return {
+            "concept_name": "Unit Circle Trigonometry & Radian Measure",
+            "plain_english": (
+                "Trigonometric functions map an angle on the unit circle to exact horizontal (cos), vertical (sin), or "
+                "slope (tan) coordinates. Because circling by 2π radians (360°) lands back on the same point, trig equations repeat periodically."
+            ),
+            "why_it_applies": f"In `{prob}`, converting cleanly between radians and degrees or inverting trig ratios locates all periodic solutions.",
+            "governing_formula": r"180^\circ = \pi\text{ rad}, \quad \sin^2\theta + \cos^2\theta = 1",
+            "symbols_legend": [
+                {"symbol": "θ", "meaning": "Angle measured counterclockwise from the positive x-axis"},
+                {"symbol": "k ∈ ℤ", "meaning": "Any integer representing full periodic revolutions"},
+            ],
+        }
+
+    if "geometry" in topic or "coordinate" in topic or "mensuration" in topic:
+        return {
+            "concept_name": "Coordinate & Euclidean Geometry Formulas",
+            "plain_english": (
+                "Coordinate geometry connects algebra and space: Pythagorean differences Δx and Δy give exact lengths "
+                "and slopes between points, while mensuration formulas measure planar areas and 3D volumes from dimensions."
+            ),
+            "why_it_applies": f"In `{prob}`, substituting the given coordinates or dimensions into standard geometric invariants yields exact measurements.",
+            "governing_formula": r"d = \sqrt{(x_2-x_1)^2 + (y_2-y_1)^2}, \quad M = \left(\frac{x_1+x_2}{2}, \frac{y_1+y_2}{2}\right)",
+            "symbols_legend": [
+                {"symbol": "(x₁, y₁), (x₂, y₂)", "meaning": "Coordinates of the given points in the Cartesian plane"},
+                {"symbol": "r, h, b", "meaning": "Geometric radius, perpendicular height, and base length"},
+            ],
+        }
+
+    if "probability" in topic or "combinatorics" in topic:
+        return {
+            "concept_name": "Counting Principles (nCr / nPr) & Probability",
+            "plain_english": (
+                "Probability divides the number of favorable outcomes by the total equally likely sample space. "
+                "Combinations C(n,r) count unordered selections, while permutations P(n,r) count ordered arrangements."
+            ),
+            "why_it_applies": f"In `{prob}`, enumerating the sample space or applying factorials counts every outcome without double-counting.",
+            "governing_formula": r"P(E) = \frac{|E|}{|S|}, \quad \binom{n}{r} = \frac{n!}{r!(n-r)!}",
+            "symbols_legend": [
+                {"symbol": "|E|, |S|", "meaning": "Number of favorable outcomes |E| and total outcomes |S|"},
+                {"symbol": "n!", "meaning": "n factorial = n·(n-1)·...·2·1 (number of full orderings of n items)"},
+            ],
+        }
+
+    if "statistics" in topic or "data analysis" in topic:
+        return {
+            "concept_name": "Descriptive Statistics (Center & Spread)",
+            "plain_english": (
+                "Measures of center (mean and median) summarize the typical value of a dataset, while variance and "
+                "standard deviation quantify how far values spread around the mean."
+            ),
+            "why_it_applies": f"For `{prob}`, summing values and squared deviations gives exact center and spread metrics.",
+            "governing_formula": r"\bar{x} = \frac{1}{n}\sum_{i=1}^n x_i, \quad \sigma = \sqrt{\frac{1}{n}\sum_{i=1}^n (x_i - \bar{x})^2}",
+            "symbols_legend": [
+                {"symbol": "x̄", "meaning": "Arithmetic mean (average) of the dataset"},
+                {"symbol": "σ, s", "meaning": "Population standard deviation (÷ n) and sample standard deviation (÷ (n-1))"},
+            ],
+        }
+
+    if any(k in topic for k in ("exponential", "logarithmic", "radical", "absolute value")):
+        return {
+            "concept_name": f"Inverse Operations — {sol.get('topic', 'Algebra')}",
+            "plain_english": (
+                "Each non-polynomial operation has an exact inverse: exponentials and logarithms undo each other, "
+                "squaring undoes a square root (requiring domain checks), and absolute value splits into ± branches."
+            ),
+            "why_it_applies": f"In `{prob}`, applying the matching inverse reduces the equation cleanly to linear algebra while checking domain constraints.",
+            "governing_formula": r"b^u = c \iff u = \log_b(c), \quad |u| = c \iff u = \pm c \;(c \ge 0)",
+            "symbols_legend": [
+                {"symbol": "b", "meaning": "Exponential / logarithmic base (b > 0, b ≠ 1)"},
+                {"symbol": "ln", "meaning": "Natural logarithm (base e ≈ 2.71828)"},
+            ],
+        }
+
     # General Algebraic / Function / Word Problem Primer
     return {
         "concept_name": f"Structured Problem Solving — {sol.get('topic', 'Mathematics')}",
@@ -501,6 +591,30 @@ def _attach_interactive_sliders(raw_problem: str, sol: Dict[str, Any]) -> None:
 
 def enrich_solution_pedagogy(raw_problem: str, sol: Dict[str, Any]) -> Dict[str, Any]:
     """Attach zero-prior-knowledge concept primer, 3 modes, and interactive graph sliders."""
+    if sol.get("solved_offline") is False:
+        sol["pedagogy"] = {
+            "concept_brief": {
+                "concept_name": "Live AI Key Required for Open-Ended / Advanced Reasoning",
+                "plain_english": (
+                    "The built-in offline engine solves deterministic math problems directly without internet access, "
+                    "but open-ended proofs or natural-language queries beyond its symbolic parser need a live LLM."
+                ),
+                "why_it_applies": f"Adding any free API key (Gemini, Groq, or OpenRouter) lets EulerAI tutor `{raw_problem.strip()}` with full step-by-step rigor.",
+                "governing_formula": r"\text{Admin Console} \rightarrow \text{AI Engine \& Free Keys}",
+                "symbols_legend": [
+                    {"symbol": "GEMINI_API_KEY", "meaning": "Free key from aistudio.google.com/apikey"},
+                    {"symbol": "GROQ_API_KEY / OPENROUTER_API_KEY", "meaning": "Free fast inference keys from console.groq.com / openrouter.ai"},
+                ],
+            },
+            "exam_steps": [
+                {"label": "Status", "text": sol.get("summary", "Requires live AI provider."), "latex": sol.get("final_answer_latex", "")},
+            ],
+            "hints": [
+                {"level": "Setup Tip", "text": "Paste a free Gemini, Groq, or OpenRouter key in Admin Console → 🤖 AI Engine & Free Keys, or rephrase as an explicit equation/expression."},
+            ],
+        }
+        return sol
+
     concept = _build_concept_brief(raw_problem, sol)
     modes = _enrich_steps_and_modes(raw_problem, sol, concept)
     _attach_interactive_sliders(raw_problem, sol)
