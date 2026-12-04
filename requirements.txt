@@ -1,2 +1,3 @@
-# EulerAI Math Tutor uses Python's standard library (zero external runtime dependencies required).
-# This file is kept for Render.com / cloud buildpacks (`pip install -r requirements.txt`).
+# EulerAI Math Tutor runtime dependencies
+# Core server runs on Python 3 stdlib; SymPy powers neuro-symbolic JEE/Olympiad verification when installed.
+sympy>=1.12

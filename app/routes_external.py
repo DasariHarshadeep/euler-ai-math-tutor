@@ -139,11 +139,14 @@ def handle_external_solve(api_key_row: Dict[str, Any], body: Dict[str, Any]) -> 
         return 400, {"ok": False, "error": "Problem input exceeds 1,500 character limit."}
 
     include_community = bool(body.get("include_community", True))
+    exam_level = (body.get("exam_level") or "standard").strip().lower()
+    if exam_level not in ("standard", "jee", "olympiad"):
+        exam_level = "standard"
 
     try:
         with db_session() as conn:
             settings = get_settings(conn)
-        sol = solve_with_full_pedagogy(problem, settings)
+        sol = solve_with_full_pedagogy(problem, settings, exam_level=exam_level)
     except Exception as exc:
         return 400, {"ok": False, "error": f"Could not solve expression: {exc}"}
 

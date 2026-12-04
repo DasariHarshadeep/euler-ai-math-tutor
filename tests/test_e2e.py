@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlparse
 _TMP_DIR = tempfile.TemporaryDirectory()
 os.environ["EULER_DB_PATH"] = str(Path(_TMP_DIR.name) / "test_euler.db")
 os.environ["EULER_SEED_DEMO"] = "1"  # tests rely on the documented demo accounts; production never seeds them
+os.environ.setdefault("EULER_DISABLE_LIVE_ARCHIVE", "1")  # keep offline test suite deterministic unless explicitly mocked
 
 from app.config import STATIC_DIR, UPLOADS_DIR
 from app.db import get_connection, init_db
@@ -760,6 +761,149 @@ class EulerAIE2ETests(unittest.TestCase):
         self.assertIn(r"\right)", parsed["final_answer_latex"])
         self.assertIn(r"\sqrt{3}", parsed["final_answer_latex"])
         self.assertIn(r"\begin{pmatrix}", parsed["steps"][0]["latex"])
+
+    def test_16_jee_olympiad_mode_sympy_and_archive_search(self):
+        import json
+        from unittest.mock import patch
+        from app.archive_search import search_math_archives
+        from app.tutor_ai import detect_exam_level, solve_with_full_pedagogy
+
+        # 1. Standard school questions must NOT falsely trigger JEE/Olympiad mode
+        self.assertEqual(detect_exam_level("Solve x^2 - 5x + 6 = 0", "standard"), ("standard", False))
+        self.assertEqual(detect_exam_level("What is 15% of 240?", "standard"), ("standard", False))
+        self.assertEqual(detect_exam_level("Find roots", "jee"), ("jee", False))
+        self.assertEqual(detect_exam_level("Prove that for positive reals a, b, c, (a+b+c)(1/a+1/b+1/c) >= 9", "standard")[0], "olympiad")
+
+        _, stu_l = self.req("POST", "/api/auth/login", {"username": "alex_math", "password": "Student@123!"})
+        tok = stu_l["token"]
+
+        # 2. JEE King's Property definite integral solved via /api/tutor/solve with exam_level="jee"
+        st, k_res = self.req("POST", "/api/tutor/solve", {
+            "problem": "integrate sin(x)/(sin(x)+cos(x)) from 0 to pi/2",
+            "exam_level": "jee",
+        }, tok)
+        self.assertEqual(st, 201, k_res)
+        asst_k = k_res["messages"][1]
+        self.assertIn(r"\frac{\pi}{4}", asst_k["latex"])
+        self.assertEqual(asst_k["pedagogy"]["exam_level"], "jee")
+        self.assertTrue(asst_k["pedagogy"]["verification"]["verified"])
+        self.assertGreaterEqual(len(asst_k["pedagogy"]["archive_references"]), 1)
+        self.assertTrue(asst_k["pedagogy"].get("competitive_theorems"))
+        self.assertIsNotNone(asst_k["graph"])
+
+        # 3. AM-GM minimum & Vieta's Formulas built-in competitive solvers
+        st_am, am_res = self.req("POST", "/api/tutor/solve", {
+            "problem": "Find the minimum value of x + 4/x for x > 0",
+            "exam_level": "jee",
+        }, tok)
+        self.assertEqual(st_am, 201, am_res)
+        self.assertIn("4", am_res["messages"][1]["latex"])
+        self.assertEqual(am_res["messages"][1]["graph"]["dimension"], "2d")
+
+        st_v, v_res = self.req("POST", "/api/tutor/solve", {
+            "problem": "If alpha and beta are roots of x^2 - 5x + 6 = 0, find alpha^2 + beta^2",
+            "exam_level": "jee",
+        }, tok)
+        self.assertEqual(st_v, 201, v_res)
+        self.assertIn("13", v_res["messages"][1]["latex"])
+
+        # 4. Honest banner when NO AI key is set and Olympiad problem exceeds SymPy/offline CAS
+        st_ol, ol_res = self.req("POST", "/api/tutor/solve", {
+            "problem": "Prove that for positive reals a, b, c, (a+b+c)(1/a+1/b+1/c) >= 9",
+            "exam_level": "olympiad",
+        }, tok)
+        self.assertEqual(st_ol, 201, ol_res)
+        ol_ped = ol_res["messages"][1]["pedagogy"]
+        self.assertTrue(ol_ped["needs_ai_key"])
+        self.assertEqual(ol_ped["exam_level"], "olympiad")
+        self.assertIn("Admin Console", ol_res["messages"][1]["content"])
+        self.assertGreaterEqual(len(ol_ped["archive_references"]), 1)
+
+        # 5. Live Archive Search (mocking public AoPS MediaWiki API JSON + checking DDG graceful handling)
+        class _FakeResp:
+            def __init__(self, payload: bytes):
+                self._payload = payload
+            def read(self):
+                return self._payload
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        aops_payload = json.dumps({
+            "query": {
+                "search": [{
+                    "title": "2019 IMO Problems/Problem 1",
+                    "snippet": "Find all functions <span>f</span> from integers to integers (IMO 2019).",
+                }]
+            }
+        }).encode("utf-8")
+
+        def _mock_urlopen(req_obj, timeout=3.0):
+            url_s = req_obj.full_url if hasattr(req_obj, "full_url") else str(req_obj)
+            if "artofproblemsolving.com" in url_s:
+                return _FakeResp(aops_payload)
+            return _FakeResp(b"<html></html>")
+
+        with patch.dict(os.environ, {"EULER_DISABLE_LIVE_ARCHIVE": "0"}):
+            with patch("urllib.request.urlopen", side_effect=_mock_urlopen):
+                refs = search_math_archives("Find all functions f: Z -> Z", exam_level="olympiad")
+                self.assertEqual(refs[0]["source"], "Art of Problem Solving")
+                self.assertEqual(refs[0]["source_type"], "live_web")
+                self.assertIn("artofproblemsolving.com/wiki/index.php/2019_IMO_Problems", refs[0]["url"])
+
+        # 6. Live AI prompt checks: JEE/Olympiad prompt instructs theorem zero-prior-knowledge explanation
+        captured_prompts = []
+
+        def _capture_invoke(provider, api_key, model, prompt, temperature=0.25, timeout=20):
+            captured_prompts.append(prompt)
+            return json.dumps({
+                "topic": "Olympiad Inequality (Cauchy-Schwarz)",
+                "difficulty": "Advanced",
+                "summary": "Proved via Cauchy-Schwarz inequality in Engel form.",
+                "final_answer_latex": r"\text{Proved: } \ge 9",
+                "competitive_theorems": [{
+                    "name": "Cauchy-Schwarz Inequality",
+                    "zero_prior_explanation": "Squares of differences sum >= 0 yields (Σ u_i^2)(Σ v_i^2) >= (Σ u_i v_i)^2.",
+                    "why_chosen": "Matches product of sum and sum of reciprocals cleanly.",
+                }],
+                "exam_shortcut": "Also follows immediately from AM-HM >= 1.",
+                "concept_brief": {
+                    "concept_name": "Cauchy-Schwarz Inequality",
+                    "plain_english": "Dot product squared <= product of squared lengths.",
+                    "why_it_applies": "Pair sqrt(a) and 1/sqrt(a).",
+                    "governing_formula": r"(a+b+c)(1/a+1/b+1/c) \ge 9",
+                    "symbols_legend": [{"symbol": "a, b, c", "meaning": "Positive real numbers"}],
+                },
+                "steps": [{
+                    "title": "Apply Cauchy-Schwarz",
+                    "tool_used": "Cauchy-Schwarz Inequality",
+                    "explanation": "Take u = (√a, √b, √c) and v = (1/√a, 1/√b, 1/√c).",
+                    "why_detail": "Their dot product is 1 + 1 + 1 = 3, giving 3^2 = 9.",
+                    "latex": r"(a+b+c)\left(\frac{1}{a}+\frac{1}{b}+\frac{1}{c}\right) \ge (\sqrt{a}\cdot\frac{1}{\sqrt{a}}+\dots)^2 = 9",
+                }],
+                "exam_steps": [{"label": "Step 1", "text": "Cauchy-Schwarz", "latex": "3^2 = 9"}],
+                "hints": [{"level": "Hint 1", "text": "Try sqrt(a) and 1/sqrt(a)."}],
+            }), None
+
+        with patch("app.tutor_ai._invoke_provider", side_effect=_capture_invoke):
+            ai_sol = solve_with_full_pedagogy(
+                "Prove (a+b+c)(1/a+1/b+1/c) >= 9",
+                {"ai_provider": "gemini", "gemini_api_key": "AIzaSyTestCompetitive123"},
+                exam_level="olympiad",
+            )
+            self.assertTrue(captured_prompts)
+            self.assertIn("King's Property", captured_prompts[0])
+            self.assertIn("Cauchy-Schwarz", captured_prompts[0])
+            self.assertFalse(ai_sol["pedagogy"]["needs_ai_key"])
+            self.assertEqual(ai_sol["pedagogy"]["competitive_theorems"][0]["name"], "Cauchy-Schwarz Inequality")
+
+        # 7. UI & CSS wiring checks
+        index_html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        app_js = (STATIC_DIR / "js" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("exam-level-select", index_html)
+        self.assertIn("Related Past Exam / Archive References", app_js)
+        self.assertIn("ai-key-notice-banner", app_js)
 
 
 if __name__ == "__main__":

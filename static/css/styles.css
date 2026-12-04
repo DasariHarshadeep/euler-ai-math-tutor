@@ -1179,3 +1179,111 @@ code {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
+
+/* Competitive Exam & Olympiad Selector, SymPy Verification, Key Notice & Archives */
+.exam-level-select {
+  border: 1.5px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--text);
+  border-radius: 10px;
+  padding: 0.44rem 0.6rem;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.exam-level-select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.verif-pill {
+  background: var(--emerald-soft);
+  color: var(--emerald);
+  font-weight: 700;
+  font-size: 0.69rem;
+}
+.ai-key-notice-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  flex-wrap: wrap;
+  padding: 0.85rem 1rem;
+  margin-bottom: 0.85rem;
+  border-radius: 12px;
+  border: 1.5px solid rgba(245, 158, 11, 0.55);
+  background: var(--amber-soft);
+  color: var(--text);
+}
+.competitive-theorems-box {
+  margin-top: 0.7rem;
+  padding: 0.65rem 0.8rem;
+  border-radius: 10px;
+  border: 1px dashed var(--accent);
+  background: var(--bg-elev);
+}
+.competitive-theorems-head {
+  font-size: 0.82rem;
+  font-weight: 800;
+  margin-bottom: 0.35rem;
+  color: var(--accent);
+}
+.competitive-theorem-item {
+  font-size: 0.84rem;
+  line-height: 1.45;
+  margin-bottom: 0.3rem;
+}
+.archive-refs-card {
+  margin-top: 1rem;
+  padding: 0.9rem 1rem;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+.archive-refs-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.6rem;
+}
+.archive-refs-head h4 {
+  margin: 0;
+  font-size: 0.92rem;
+}
+.archive-refs-list {
+  display: grid;
+  gap: 0.5rem;
+}
+.archive-ref-item {
+  display: block;
+  text-decoration: none;
+  color: var(--text);
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.65rem 0.8rem;
+  transition: border-color 0.14s, transform 0.12s;
+}
+.archive-ref-item:hover {
+  border-color: var(--accent);
+  transform: translateY(-1px);
+}
+.archive-ref-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.25rem;
+}
+.archive-ref-title {
+  font-weight: 700;
+  font-size: 0.88rem;
+}
+.archive-ref-snippet {
+  font-size: 0.79rem;
+  color: var(--text-muted);
+  margin-top: 0.2rem;
+  line-height: 1.4;
+}

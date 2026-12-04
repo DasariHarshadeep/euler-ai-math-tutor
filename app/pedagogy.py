@@ -397,6 +397,49 @@ def _build_concept_brief(raw_problem: str, sol: Dict[str, Any]) -> Dict[str, Any
             ],
         }
 
+    if "king" in topic:
+        return {
+            "concept_name": "King's Property in Definite Integration",
+            "plain_english": (
+                "Reversing the interval of integration via the substitution t = a + b - x leaves the definite integral's "
+                "signed area identical. Adding I = ∫f(x)dx to I = ∫f(a+b-x)dx often collapses ugly trigonometric or fractional denominators to a constant."
+            ),
+            "why_it_applies": f"In `{prob}`, f(x) + f(a + b - x) cancels to a pure constant K over [a, b], immediately yielding I = K(b - a)/2.",
+            "governing_formula": r"\int_a^b f(x)\,dx = \int_a^b f(a + b - x)\,dx = \frac{1}{2}\int_a^b \left[f(x) + f(a+b-x)\right]dx",
+            "symbols_legend": [
+                {"symbol": "a, b", "meaning": "Lower and upper bounds of the definite integral"},
+                {"symbol": "a + b - x", "meaning": "Reflection of point x across the midpoint (a+b)/2"},
+            ],
+        }
+
+    if "am-gm" in topic:
+        return {
+            "concept_name": "AM-GM Inequality (Arithmetic Mean ≥ Geometric Mean)",
+            "plain_english": (
+                "For any positive quantities, the arithmetic average (u + v)/2 is always at least their geometric mean √(uv). "
+                "When the product u·v cancels a variable (like x · 1/x = 1), AM-GM yields an instant exact global minimum."
+            ),
+            "why_it_applies": f"In `{prob}`, multiplying the positive terms eliminates x, locking in an exact lower bound achieved when the two terms are equal.",
+            "governing_formula": r"\frac{u + v}{2} \ge \sqrt{uv} \quad (u, v > 0,\text{ equality iff } u = v)",
+            "symbols_legend": [
+                {"symbol": "u, v", "meaning": "Positive additive terms whose product simplifies to a constant"},
+            ],
+        }
+
+    if "vieta" in topic:
+        return {
+            "concept_name": "Vieta's Formulas (Symmetric Root Identities)",
+            "plain_english": (
+                "Vieta's Formulas connect polynomial coefficients straight to the sum and product of roots without ever "
+                "solving for individual roots using radicals."
+            ),
+            "why_it_applies": f"In `{prob}`, any symmetric expression such as α² + β² or 1/α + 1/β rewrites cleanly using only α+β = -b/a and αβ = c/a.",
+            "governing_formula": r"\alpha + \beta = -\frac{b}{a}, \quad \alpha\beta = \frac{c}{a}, \quad \alpha^2 + \beta^2 = (\alpha+\beta)^2 - 2\alpha\beta",
+            "symbols_legend": [
+                {"symbol": "α, β", "meaning": "The two roots (real or complex) of ax² + bx + c = 0"},
+            ],
+        }
+
     # General Algebraic / Function / Word Problem Primer
     return {
         "concept_name": f"Structured Problem Solving — {sol.get('topic', 'Mathematics')}",
@@ -593,11 +636,12 @@ def enrich_solution_pedagogy(raw_problem: str, sol: Dict[str, Any]) -> Dict[str,
     """Attach zero-prior-knowledge concept primer, 3 modes, and interactive graph sliders."""
     if sol.get("solved_offline") is False:
         sol["pedagogy"] = {
+            "needs_ai_key": True,
             "concept_brief": {
                 "concept_name": "Live AI Key Required for Open-Ended / Advanced Reasoning",
                 "plain_english": (
-                    "The built-in offline engine solves deterministic math problems directly without internet access, "
-                    "but open-ended proofs or natural-language queries beyond its symbolic parser need a live LLM."
+                    "The built-in SymPy / offline engine solves deterministic math problems directly without internet access, "
+                    "but open-ended JEE/Olympiad proofs beyond deterministic CAS parsing need a live AI model."
                 ),
                 "why_it_applies": f"Adding any free API key (Gemini, Groq, or OpenRouter) lets EulerAI tutor `{raw_problem.strip()}` with full step-by-step rigor.",
                 "governing_formula": r"\text{Admin Console} \rightarrow \text{AI Engine \& Free Keys}",
@@ -610,7 +654,7 @@ def enrich_solution_pedagogy(raw_problem: str, sol: Dict[str, Any]) -> Dict[str,
                 {"label": "Status", "text": sol.get("summary", "Requires live AI provider."), "latex": sol.get("final_answer_latex", "")},
             ],
             "hints": [
-                {"level": "Setup Tip", "text": "Paste a free Gemini, Groq, or OpenRouter key in Admin Console → 🤖 AI Engine & Free Keys, or rephrase as an explicit equation/expression."},
+                {"level": "Setup Tip", "text": "Primary Admin: open 🛡️ Admin Console → 🤖 AI Engine & Free Keys to paste a free Gemini, Groq, or OpenRouter key."},
             ],
         }
         return sol
@@ -620,11 +664,17 @@ def enrich_solution_pedagogy(raw_problem: str, sol: Dict[str, Any]) -> Dict[str,
     _attach_interactive_sliders(raw_problem, sol)
 
     sol["steps"] = modes["deep_steps"]
-    sol["pedagogy"] = {
+    ped: Dict[str, Any] = {
+        "needs_ai_key": False,
         "concept_brief": concept,
         "exam_steps": modes["exam_steps"],
         "hints": modes["hints"],
     }
+    if sol.get("competitive_theorems"):
+        ped["competitive_theorems"] = sol["competitive_theorems"]
+    if sol.get("exam_shortcut"):
+        ped["exam_shortcut"] = sol["exam_shortcut"]
+    sol["pedagogy"] = ped
     return sol
 
 

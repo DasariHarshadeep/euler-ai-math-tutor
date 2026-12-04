@@ -15,8 +15,41 @@ import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
-from app.math_engine import fmt_num_plain, parse_expr, safe_eval_real, solve_math_problem
+from app.archive_search import search_math_archives
+from app.math_engine import (
+    fmt_num_plain,
+    parse_expr,
+    safe_eval_real,
+    solve_math_problem,
+    sympy_verify_expression,
+)
 from app.pedagogy import _attach_interactive_sliders, enrich_solution_pedagogy
+
+
+VALID_EXAM_LEVELS = ("standard", "jee", "olympiad")
+
+
+def detect_exam_level(problem: str, requested_level: str = "standard") -> Tuple[str, bool]:
+    """Return (effective_exam_level, auto_detected) for Standard vs JEE vs Math Olympiad."""
+    req = (requested_level or "standard").strip().lower()
+    if req in ("jee", "olympiad"):
+        return req, False
+
+    low = (problem or "").lower()
+    if re.search(
+        r"\b(?:olympiad|imo|usamo|putnam|inmo|rmo|ioqm|amc\s*(?:8|10|12)?|aime|pigeonhole|cauchy[- ]?schwarz|"
+        r"functional\s+equation)\b",
+        low,
+    ) or re.search(r"\bprove\s+that\b.*\b(?:positive|integer|prime|all|reals?|inequality)\b", low):
+        return "olympiad", True
+
+    if re.search(
+        r"\b(?:jee|iit-?jee|king'?s\s+property|vieta|am[- ]?gm)\b|sin\(x\)/\(sin\(x\)\s*\+\s*cos\(x\)\)",
+        low,
+    ):
+        return "jee", True
+
+    return "standard", False
 
 
 ZERO_PRIOR_KNOWLEDGE_SYSTEM_PROMPT = """You are EulerAI, an extraordinary human math tutor who teaches with a "Zero-Prior-Knowledge" Deep Concept philosophy.
@@ -493,8 +526,42 @@ def _wrap_prose_as_solution(problem: str, raw_reply: str, sol: Dict[str, Any]) -
     return sol
 
 
-def solve_with_full_pedagogy(problem: str, settings: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
-    """Solve any math problem with zero-prior-knowledge pedagogy, automatic 2D/3D/Complex graph, and multi-provider failover."""
+def _attach_competitive_and_archive_meta(
+    problem: str,
+    sol: Dict[str, Any],
+    eff_level: str,
+    auto_detected: bool,
+    archive_refs: List[Dict[str, Any]],
+) -> None:
+    """Attach Exam Level, SymPy/Symbolic verification badge, and Live Archive References to pedagogy."""
+    ped = sol.setdefault("pedagogy", {})
+    ped["exam_level"] = eff_level
+    ped["exam_level_auto_detected"] = auto_detected
+    ped["archive_references"] = archive_refs
+    solved_flag = bool(sol.get("solved_offline", True))
+    ped["needs_ai_key"] = not solved_flag
+    if solved_flag:
+        ped["verification"] = sympy_verify_expression(
+            problem,
+            sol.get("final_answer_latex", ""),
+            sol.get("steps", []),
+        )
+    else:
+        ped["verification"] = None
+
+
+def solve_with_full_pedagogy(
+    problem: str,
+    settings: Optional[Dict[str, str]] = None,
+    exam_level: str = "standard",
+) -> Dict[str, Any]:
+    """Solve any math problem with zero-prior-knowledge pedagogy, 2D/3D/Complex graph, SymPy check, archives, and AI failover."""
+    eff_level, auto_detected = detect_exam_level(problem, exam_level)
+    try:
+        archive_refs = search_math_archives(problem, eff_level)
+    except Exception:
+        archive_refs = []
+
     sol = solve_math_problem(problem)
     solved_offline = bool(sol.get("solved_offline", True))
     sol = enrich_solution_pedagogy(problem, sol)
@@ -508,9 +575,19 @@ def solve_with_full_pedagogy(problem: str, settings: Optional[Dict[str, str]] = 
             if solved_offline
             else "\nNote: Solve this custom problem completely from scratch with full mathematical rigor.\n"
         )
+        competitive_block = ""
+        if eff_level in ("jee", "olympiad"):
+            mode_title = "JEE Mains / Advanced" if eff_level == "jee" else "Math Olympiad (IMO / USAMO / INMO / Putnam)"
+            competitive_block = f"""
+COMPETITIVE EXAM MODE ACTIVE ({mode_title}):
+- Identify EVERY competitive-math theorem, identity, or trick needed (e.g., AM-GM Inequality, Cauchy-Schwarz, Vieta's Formulas, King's Property in definite integrals, Complex Rotation, Pigeonhole Principle, Modular Arithmetic, Titu's Lemma).
+- Explain each theorem from ZERO PRIOR KNOWLEDGE (what it states, why it applies here, exact symbol definitions) BEFORE using it.
+- Include `"competitive_theorems": [{{"name": "...", "zero_prior_explanation": "...", "why_chosen": "..."}}]` and `"exam_shortcut": "1-2 sentence exam-hall insight or sanity check"` in your JSON.
+"""
         prompt = f"""Solve and teach this math problem with Zero-Prior-Knowledge rigor:
 Problem: {problem}
-{ref_block}
+Exam Level: {eff_level.upper()}
+{ref_block}{competitive_block}
 Return ONLY valid JSON (escape all backslashes in LaTeX as \\\\, no markdown fences) matching this exact schema:
 {{
   "topic": "Short topic name",
@@ -518,6 +595,8 @@ Return ONLY valid JSON (escape all backslashes in LaTeX as \\\\, no markdown fen
   "summary": "2-sentence clear summary of the solution and key insight",
   "final_answer_latex": "Clean LaTeX of the final answer without surrounding $",
   "graph_expression": "Optional clean plottable equation/expression if graphable (e.g., 'y = x^2 - 5x + 6', 'z = sin(x)*cos(y)', 'r = 2*cos(3*theta)', or 'x^2 + 2x + 5 = 0'), else empty string",
+  "competitive_theorems": [{{"name": "Theorem name", "zero_prior_explanation": "Plain-English theorem definition", "why_chosen": "Why this theorem fits"}}],
+  "exam_shortcut": "Optional concise exam-hall trick or verification tip",
   "concept_brief": {{
     "concept_name": "Name of main theorem/formula",
     "plain_english": "Plain-English explanation of what this rule is",
@@ -573,9 +652,12 @@ Return ONLY valid JSON (escape all backslashes in LaTeX as \\\\, no markdown fen
                     "concept_brief": parsed.get("concept_brief") or sol["pedagogy"]["concept_brief"],
                     "exam_steps": parsed.get("exam_steps") or sol["pedagogy"]["exam_steps"],
                     "hints": parsed.get("hints") or sol["pedagogy"]["hints"],
+                    "competitive_theorems": parsed.get("competitive_theorems") or sol["pedagogy"].get("competitive_theorems", []),
+                    "exam_shortcut": parsed.get("exam_shortcut") or sol["pedagogy"].get("exam_shortcut", ""),
                     "ai_engine": engine_label,
                     "provider": winner,
                 }
+                _attach_competitive_and_archive_meta(problem, sol, eff_level, auto_detected, archive_refs)
                 return sol
 
             # Graceful fallback if LLM replied with prose rather than JSON
@@ -585,17 +667,28 @@ Return ONLY valid JSON (escape all backslashes in LaTeX as \\\\, no markdown fen
                 engine_label = f"{PROVIDER_META[winner]['name'].split(' (')[0]} · {winner_model}"
                 sol["pedagogy"]["ai_engine"] = engine_label
                 sol["pedagogy"]["provider"] = winner
+                _attach_competitive_and_archive_meta(problem, sol, eff_level, auto_detected, archive_refs)
                 return sol
 
         if failover_errors and not solved_offline:
             diag = "; ".join(_sanitize_provider_error(e) for e in failover_errors[:3])
             sol["summary"] = (
                 f"{sol['summary']} (Live AI call attempted and failed: {diag}. "
-                "Verify your API key/quota in Admin Console → 🤖 AI Engine & Free Keys.)"
+                "Verify your API key/quota in 🛡️ Admin Console → 🤖 AI Engine & Free Keys.)"
             )
+
+    if not solved_offline and eff_level in ("jee", "olympiad"):
+        lbl = "JEE Mains / Advanced" if eff_level == "jee" else "Math Olympiad"
+        sol["topic"] = f"{lbl} · Requires Live AI Key (Offline Limit)"
+        sol["summary"] = (
+            f"This {lbl} proof/word problem exceeds the offline SymPy / symbolic solver. "
+            "No live AI key (GEMINI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY) is configured yet — "
+            "ask the Primary Admin to add a free key in 🛡️ Admin Console → 🤖 AI Engine & Free Keys."
+        )
 
     sol["pedagogy"]["ai_engine"] = "EulerAI Symbolic + Zero-Prior-Knowledge Engine"
     sol["pedagogy"]["provider"] = "builtin"
+    _attach_competitive_and_archive_meta(problem, sol, eff_level, auto_detected, archive_refs)
     return sol
 
 

@@ -20,7 +20,7 @@ import {
   toggleTheme,
 } from "./api.js";
 import { initAuth } from "./auth.js";
-import { initAdminConsole, loadAdminConsole } from "./admin.js?v=6";
+import { initAdminConsole, loadAdminConsole } from "./admin.js?v=8";
 import {
   initCommunityHandlers,
   loadCommunityRepository,
@@ -29,7 +29,7 @@ import {
 } from "./community.js";
 import { highlightGraphForStep, renderGraph, rerenderAllGraphsForTheme } from "./graphing.js";
 import { initMathKeyboard } from "./math-keyboard.js";
-import { inputToPreviewLatex, renderLatex, renderTutorMarkdown } from "./math-render.js?v=7";
+import { inputToPreviewLatex, renderLatex, renderTutorMarkdown } from "./math-render.js?v=8";
 import {
   attachVoiceInput,
   downloadSolutionAsPdf,
@@ -422,6 +422,7 @@ function renderSidebarPdfSessions() {
 
 async function solveProblem(problem) {
   const submitBtn = document.querySelector(".solver-submit");
+  const examLevel = document.getElementById("exam-level-select")?.value || "standard";
   if (submitBtn) {
     submitBtn.disabled = true;
     submitBtn.textContent = "Solving...";
@@ -429,7 +430,7 @@ async function solveProblem(problem) {
   try {
     const res = await apiRequest("/api/tutor/solve", {
       method: "POST",
-      body: { problem },
+      body: { problem, exam_level: examLevel },
     });
     state.activeThread = res.thread;
     state.activeMessages = res.messages;
@@ -551,9 +552,27 @@ function buildMessageCard(msg) {
   const examSteps = ped.exam_steps || [];
   const hints = ped.hints || [];
   const hasModes = Boolean(concept || examSteps.length || hints.length);
-  const aiEngineTag = ped.ai_engine ? `<span class="pill" style="margin-left:auto;font-size:0.68rem;">${escapeHtml(ped.ai_engine)}</span>` : "";
+  const examLvl = ped.exam_level || "standard";
+  const examLvlBadge =
+    examLvl === "jee"
+      ? `<span class="pill pill-amber">🎯 JEE Mains / Advanced${ped.exam_level_auto_detected ? " · Auto" : ""}</span>`
+      : examLvl === "olympiad"
+      ? `<span class="pill pill-rose">🏆 Math Olympiad${ped.exam_level_auto_detected ? " · Auto" : ""}</span>`
+      : "";
+  const verifBadge =
+    ped.verification && ped.verification.verified
+      ? `<span class="pill verif-pill" title="${escapeHtml(ped.verification.summary || "")}">✓ Verified · ${escapeHtml(ped.verification.engine || "Symbolic")}</span>`
+      : "";
+  const aiEngineTag = ped.ai_engine ? `<span class="pill" style="font-size:0.68rem;">${escapeHtml(ped.ai_engine)}</span>` : "";
 
-  const headerHtml = `<div class="msg-sender">🤖 EulerAI Tutor ${aiEngineTag}</div>`;
+  const headerHtml = `
+    <div class="msg-sender" style="flex-wrap:wrap;gap:0.4rem;">
+      <span>🤖 EulerAI Tutor</span>
+      <div style="margin-left:auto;display:flex;align-items:center;gap:0.35rem;flex-wrap:wrap;">
+        ${examLvlBadge}${verifBadge}${aiEngineTag}
+      </div>
+    </div>
+  `;
 
   if (!hasModes) {
     let html = `${headerHtml}<div class="msg-text">${renderTutorMarkdown(msg.content)}</div>`;
@@ -577,9 +596,45 @@ function buildMessageCard(msg) {
     return card;
   }
 
+  const needsAiBannerHtml = ped.needs_ai_key
+    ? `
+      <div class="ai-key-notice-banner">
+        <div>
+          <strong>🔑 Live AI Key Required for This Problem</strong>
+          <p class="small" style="margin:0.25rem 0 0;">
+            ${escapeHtml(msg.content || "No GEMINI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY is configured yet, and this JEE/Olympiad question exceeds offline SymPy solving.")}
+          </p>
+        </div>
+        ${
+          ["admin", "sub_admin"].includes(state.user?.role || "")
+            ? `<button type="button" class="btn btn-primary btn-sm" data-open-ai-settings="1">🛡️ Open AI Engine &amp; Free Keys</button>`
+            : `<span class="small muted">Ask your Primary Admin to paste a free key in <strong>🛡️ Admin Console → 🤖 AI Engine &amp; Free Keys</strong>.</span>`
+        }
+      </div>
+    `
+    : "";
+
+  const theoremsHtml =
+    ped.competitive_theorems && ped.competitive_theorems.length
+      ? `<div class="competitive-theorems-box">
+          <div class="competitive-theorems-head">🏛️ Competitive Theorems &amp; Tricks Used</div>
+          ${ped.competitive_theorems
+            .map(
+              (th) => `
+              <div class="competitive-theorem-item">
+                <strong>${escapeHtml(th.name || "")}:</strong> ${renderTutorMarkdown(th.zero_prior_explanation || "")}
+                ${th.why_chosen ? `<div class="small muted"><em>Why chosen:</em> ${renderTutorMarkdown(th.why_chosen)}</div>` : ""}
+              </div>`
+            )
+            .join("")}
+          ${ped.exam_shortcut ? `<div class="small" style="margin-top:0.35rem;">⚡ <strong>Exam Shortcut:</strong> ${renderTutorMarkdown(ped.exam_shortcut)}</div>` : ""}
+        </div>`
+      : "";
+
   // AT THE TOP OF EVERY SOLUTION (BEFORE STEP 1): "🧰 Formulas & Concepts Used" box!
   const formulasBoxHtml = concept
     ? `
+      ${needsAiBannerHtml}
       <div class="concept-primer">
         <div class="concept-primer-head">
           <h4>🧰 Formulas &amp; Concepts Used — ${escapeHtml(concept.concept_name || "")}</h4>
@@ -598,6 +653,35 @@ function buildMessageCard(msg) {
               </div>`
             : ""
         }
+        ${theoremsHtml}
+      </div>
+    `
+    : needsAiBannerHtml;
+
+  const archiveRefs = Array.isArray(ped.archive_references) ? ped.archive_references : [];
+  const archiveRefsHtml = archiveRefs.length
+    ? `
+      <div class="archive-refs-card">
+        <div class="archive-refs-head">
+          <h4>📚 Related Past Exam / Archive References</h4>
+          <span class="small muted">AoPS &amp; Public Math Archives (1990–2026)</span>
+        </div>
+        <div class="archive-refs-list">
+          ${archiveRefs
+            .filter((r) => typeof r.url === "string" && /^https?:\/\//i.test(r.url))
+            .map(
+              (r) => `
+              <a class="archive-ref-item" href="${escapeHtml(r.url)}" target="_blank" rel="noopener noreferrer">
+                <div class="archive-ref-top">
+                  <span class="pill pill-accent">${escapeHtml(r.exam_tag || "Past Exam")}</span>
+                  <span class="small muted">${escapeHtml(r.source || "Math Archive")} ↗</span>
+                </div>
+                <div class="archive-ref-title">${escapeHtml(r.title || r.url)}</div>
+                ${r.snippet ? `<div class="archive-ref-snippet">${escapeHtml(r.snippet)}</div>` : ""}
+              </a>`
+            )
+            .join("")}
+        </div>
       </div>
     `
     : "";
@@ -655,6 +739,7 @@ function buildMessageCard(msg) {
             </div>`
           : `<div class="msg-text" style="margin-top:0.75rem;">${renderTutorMarkdown(msg.content)}</div>`
       }
+      ${archiveRefsHtml}
     </div>
 
     <!-- Mode 2: Exam Full-Marks Steps -->
@@ -673,6 +758,14 @@ function buildMessageCard(msg) {
       </div>
     </div>
   `;
+
+  // Wire 1-click Admin Console AI Key setup shortcut if shown in offline limit notice
+  card.querySelector("[data-open-ai-settings]")?.addEventListener("click", () => {
+    switchView("admin");
+    setTimeout(() => {
+      document.querySelector('[data-admin-tab="ai-engine"]')?.click();
+    }, 120);
+  });
 
   // Wire 3-Mode Tab switching
   const switchMode = (targetMode) => {

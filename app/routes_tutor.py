@@ -109,12 +109,14 @@ def create_solved_thread(
     user: Dict[str, Any],
     problem: str,
     title_prefix: str = "",
+    exam_level: str = "standard",
 ) -> Dict[str, Any]:
     """Solve a single math problem with full zero-prior-knowledge pedagogy and persist thread."""
     with db_session() as conn:
         settings = get_settings(conn)
 
-    sol = solve_with_full_pedagogy(problem, settings)
+    clean_level = exam_level if exam_level in ("standard", "jee", "olympiad") else "standard"
+    sol = solve_with_full_pedagogy(problem, settings, exam_level=clean_level)
     now = utc_now()
     base_title = f"{title_prefix}{problem}" if title_prefix else problem
     title = base_title if len(base_title) <= 78 else base_title[:75] + "..."
@@ -125,6 +127,7 @@ def create_solved_thread(
         "steps": sol.get("steps", []),
         "concept_brief": pedagogy.get("concept_brief", {}),
         "alt_method": sol.get("alt_method", ""),
+        "exam_level": pedagogy.get("exam_level", clean_level),
         "has_graph": sol.get("graph") is not None,
         "graph_dimension": sol["graph"]["dimension"] if sol.get("graph") else None,
     }
@@ -199,13 +202,16 @@ def create_solved_thread(
 
 def handle_solve(user: Dict[str, Any], body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     problem = (body.get("problem") or "").strip()
+    exam_level = (body.get("exam_level") or "standard").strip().lower()
+    if exam_level not in ("standard", "jee", "olympiad"):
+        exam_level = "standard"
     if not problem:
         return _err(400, "Please enter a math problem or equation to solve.")
     if len(problem) > 1500:
         return _err(400, "Problem input is too long (max 1,500 characters).")
 
     try:
-        res = create_solved_thread(user, problem)
+        res = create_solved_thread(user, problem, exam_level=exam_level)
     except Exception as exc:
         return _err(400, f"Could not solve expression: {exc}")
 
